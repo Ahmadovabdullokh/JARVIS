@@ -102,6 +102,79 @@ class CameraStreamAuthTests(unittest.TestCase):
             time.sleep(0.05)
 
 
+class LandmarkStreamTests(unittest.TestCase):
+    def setUp(self):
+        with remote_server._auth_lock:
+            remote_server._auth_failures.clear()
+        self.camera = FakeCamera()
+        self.camera.wait_for_landmarks = self._wait_for_landmarks
+        self.patch = patch.object(
+            remote_server,
+            "get_camera_service",
+            return_value=self.camera,
+        )
+        self.patch.start()
+        self.server = remote_server.RemoteServer(
+            FakeBridge(),
+            host="127.0.0.1",
+            port=0,
+        )
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.addCleanup(self.patch.stop)
+
+    def _wait_for_landmarks(self, after_seq=0, timeout=1.0):
+        if after_seq:
+            self.camera.running = False
+            return 0, {}
+        return 1, {
+            "seq": 1,
+            "width": 640,
+            "height": 480,
+            "hands": [
+                {
+                    "side": "Right",
+                    "gesture": "open_palm",
+                    "points": [[0.5, 0.5]],
+                }
+            ],
+        }
+
+    def test_landmarks_require_token(self):
+        conn = HTTPConnection(
+            "127.0.0.1", self.server.port, timeout=5
+        )
+        try:
+            conn.request("GET", "/camera/landmarks")
+            response = conn.getresponse()
+            self.assertEqual(response.status, 401)
+            response.read()
+        finally:
+            conn.close()
+
+    def test_landmarks_stream_json(self):
+        conn = HTTPConnection(
+            "127.0.0.1", self.server.port, timeout=5
+        )
+        try:
+            conn.request(
+                "GET",
+                "/camera/landmarks?token=" + self.camera.stream_token,
+            )
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertIn(
+                "text/event-stream",
+                response.getheader("Content-Type", ""),
+            )
+            chunk = response.read(512)
+            self.assertIn(b"data:", chunk)
+            self.assertIn(b"open_palm", chunk)
+        finally:
+            self.camera.running = False
+            conn.close()
+
+
 class CameraFrameEndpointTests(unittest.TestCase):
     TOKEN = "test-token"
 

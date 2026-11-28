@@ -76,7 +76,7 @@ public class CameraStreamService extends Service implements LifecycleOwner {
      * Несколько потоков отправки: задержка одного POST больше не режет
      * fps. Три соединения скрадывают и высокую задержку тоннеля.
      */
-    private static final int UPLOAD_WORKERS = 3;
+    private static final int UPLOAD_WORKERS = 2;
     private static final int JPEG_QUALITY = 78;
     private static final long SOURCE_RETRY_MIN_MS = 3000L;
     private static final long SOURCE_RETRY_MAX_MS = 30000L;

@@ -57,6 +57,7 @@ DEFAULT_SETTINGS = {
     "mirror": True,
     "profile": "media",
     "detection_width": 256,
+    "face_detection": True,
     "pointer": {
         "enabled": False,
         "smoothing": 0.35,
@@ -75,6 +76,14 @@ DEFAULT_SETTINGS = {
         "enabled": True,
         "zoom_ratio": 0.12,
         "rotate_degrees": 18,
+        "stop_distance": 0.32,
+        "stop_still_ratio": 0.05,
+    },
+    # Разные профили для левой и правой руки. Пустое значение —
+    # использовать текущий активный профиль.
+    "hand_profiles": {
+        "left": "",
+        "right": "",
     },
 }
 
@@ -147,6 +156,12 @@ DEFAULT_ACTIONS = {
     "push": {"kind": "none"},
     "pull": {"kind": "none"},
     "clap": {"kind": "none"},
+    "stop": {
+        "kind": "action",
+        "action": "stop_speaking",
+        "say": "Остановлено.",
+    },
+    "confirm": {"kind": "none"},
     "zoom_in": {"kind": "none"},
     "zoom_out": {"kind": "none"},
     "rotate_cw": {"kind": "none"},
@@ -313,6 +328,8 @@ GESTURE_LABELS = {
     "push": "Толчок к камере",
     "pull": "Отталкивание",
     "clap": "Хлопок",
+    "stop": "Стоп двумя ладонями",
+    "confirm": "Подтверждение двумя руками",
     "zoom_in": "Приблизить",
     "zoom_out": "Отдалить",
     "rotate_cw": "Поворот вправо",
@@ -347,6 +364,8 @@ GESTURE_LABELS_EN = {
     "push": "PUSH",
     "pull": "PULL",
     "clap": "CLAP",
+    "stop": "STOP",
+    "confirm": "CONFIRM",
     "zoom_in": "ZOOM IN",
     "zoom_out": "ZOOM OUT",
     "rotate_cw": "ROTATE CW",
@@ -377,11 +396,100 @@ HOLD_FRAMES = {
     "push": 1,
     "pull": 1,
     "clap": 1,
+    "stop": 3,
+    "confirm": 2,
     "zoom_in": 1,
     "zoom_out": 1,
     "rotate_cw": 1,
     "rotate_ccw": 1,
 }
+
+DYNAMIC_PREFIXES = (
+    "swipe_",
+    "circle_",
+    "zoom_",
+    "rotate_",
+    "push",
+    "pull",
+    "clap",
+)
+
+
+class _Stabilizer:
+    """Временное голосование и cooldown для одного потока жестов.
+
+    Отдельный экземпляр на каждую руку и на двухручные комбинации:
+    раньше общий стабилизатор заставлял руки «перебивать» друг друга.
+    """
+
+    def __init__(self):
+        self.candidate = ""
+        self.frames = 0
+        self.since = 0.0
+        self.last_emit = 0.0
+        self.last_emitted = ""
+        self.release_mark = 0.0
+
+    def reset(self):
+        self.__init__()
+
+    def update(self, candidate, settings):
+        now = time.monotonic()
+        if not candidate:
+            self.decay()
+            return ""
+        if candidate == self.candidate:
+            self.frames += 1
+        else:
+            self.candidate = candidate
+            self.frames = 1
+            self.since = now
+        hold = HOLD_FRAMES.get(
+            candidate, int(settings.get("stability_frames") or 3)
+        )
+        if self.frames < hold:
+            return ""
+        if (
+            not candidate.startswith(DYNAMIC_PREFIXES)
+            and now - self.since < 0.22
+        ):
+            return ""
+        if candidate == self.last_emitted:
+            return ""
+        cooldown = float(settings.get("cooldown_ms") or 900) / 1000.0
+        if candidate.startswith(DYNAMIC_PREFIXES):
+            cooldown = min(cooldown, 0.55)
+        if now - self.last_emit < cooldown:
+            return ""
+        self.last_emit = now
+        self.last_emitted = candidate
+        self.release_mark = now
+        return candidate
+
+    def decay(self):
+        now = time.monotonic()
+        if self.last_emitted and now - self.release_mark > 0.5:
+            self.last_emitted = ""
+        if self.candidate and self.frames:
+            self.frames = max(0, self.frames - 1)
+            if self.frames == 0:
+                self.candidate = ""
+
+
+class _HandTrack:
+    """Состояние одной руки между кадрами: история, жест, cooldown."""
+
+    def __init__(self, track_id):
+        self.track_id = int(track_id)
+        self.side = ""
+        self.center = (0.5, 0.5)
+        self.last_seen = 0.0
+        self.history = deque(maxlen=16)
+        self.size_history = deque(maxlen=16)
+        self.stabilizer = _Stabilizer()
+        self.gesture = ""
+        self.confidence = 0.0
+
 
 HAND_CONNECTIONS = (
     (0, 1), (1, 2), (2, 3), (3, 4),
@@ -482,6 +590,9 @@ def load_gesture_settings():
         settings.get("min_tracking_confidence"), 0.5, 0.1, 0.99
     )
     settings["speak_actions"] = bool(settings.get("speak_actions", True))
+    settings["face_detection"] = bool(
+        settings.get("face_detection", True)
+    )
     pointer = settings["pointer"]
     pointer["enabled"] = bool(pointer.get("enabled", False))
     pointer["smoothing"] = _as_float(
@@ -518,6 +629,19 @@ def load_gesture_settings():
     two_hands["rotate_degrees"] = _as_int(
         two_hands.get("rotate_degrees"), 18, 5, 90
     )
+    two_hands["stop_distance"] = _as_float(
+        two_hands.get("stop_distance"), 0.32, 0.15, 0.9
+    )
+    two_hands["stop_still_ratio"] = _as_float(
+        two_hands.get("stop_still_ratio"), 0.05, 0.01, 0.3
+    )
+    hand_profiles = settings.get("hand_profiles")
+    if not isinstance(hand_profiles, dict):
+        hand_profiles = {}
+    settings["hand_profiles"] = {
+        "left": str(hand_profiles.get("left") or "").strip().lower(),
+        "right": str(hand_profiles.get("right") or "").strip().lower(),
+    }
 
     profiles = {
         name: {
@@ -728,8 +852,27 @@ def _hand_center(landmarks):
     )
 
 
-def _two_hand_gesture(hands, previous, config):
-    """Распознаёт рамку, зум, поворот и хлопок двумя руками."""
+def _overlay_wanted(camera):
+    check = getattr(camera, "wants_overlay", None)
+    if callable(check):
+        return bool(check())
+    return True
+
+
+def _is_open_palm(landmarks):
+    fingers = _finger_states(landmarks)
+    return all(fingers[1:]) and fingers[0]
+
+
+def _is_thumbs_up(landmarks):
+    fingers = _finger_states(landmarks)
+    if not fingers[0] or any(fingers[1:]):
+        return False
+    return float(landmarks[4].y) < float(landmarks[0].y) - 0.06
+
+
+def _two_hand_gesture(hands, previous, config, distance_history=None):
+    """Распознаёт рамку, стоп, подтверждение, зум, поворот и хлопок."""
 
     if len(hands) < 2:
         return ""
@@ -760,6 +903,32 @@ def _two_hand_gesture(hands, previous, config):
         return "frame"
     if distance < 0.12:
         return "clap"
+
+    # Подтверждение: оба больших пальца вверх, остальные сжаты.
+    if _is_thumbs_up(left) and _is_thumbs_up(right):
+        return "confirm"
+
+    # Стоп: две широко расставленные ладони, удерживаемые неподвижно.
+    stop_distance = float(config.get("stop_distance") or 0.32)
+    still_ratio = float(config.get("stop_still_ratio") or 0.05)
+    if (
+        distance >= stop_distance
+        and _is_open_palm(left)
+        and _is_open_palm(right)
+    ):
+        recent = []
+        if distance_history is not None:
+            now = time.monotonic()
+            recent = [
+                item
+                for item in distance_history
+                if now - item[0] <= 0.5
+            ]
+        if len(recent) >= 4:
+            values = [item[1] for item in recent]
+            spread = max(values) - min(values)
+            if spread <= max(0.01, distance * still_ratio):
+                return "stop"
 
     if previous:
         prev_distance, prev_angle, prev_time = previous
@@ -826,6 +995,19 @@ class GestureService:
         self._prev_gray = None
         self._prev_tip = None
         self._last_overlay_at = 0.0
+        # Отдельные треки и стабилизаторы на каждую руку.
+        self._tracks = []
+        self._next_track_id = 1
+        self._two_stabilizer = _Stabilizer()
+        self._two_distance_history = deque(maxlen=16)
+        self._hand_details = []
+        self._landmarks_seq = 0
+        self._last_landmarks_at = 0.0
+        self._action_marks = {}
+        self._faces = []
+        self._face_at = 0.0
+        self._face_cascade = None
+        self._face_failed = False
         # start/stop переводят сервис между состояниями последовательно:
         # иначе новый landmarker появлялся, пока старый поток ещё
         # закрывал MediaPipe, и detect падал с
@@ -872,6 +1054,15 @@ class GestureService:
             self._size_history.clear()
             self._last_timestamp_ms = 0
             self._two_hand_previous = None
+            self._tracks = []
+            self._next_track_id = 1
+            self._two_stabilizer.reset()
+            self._two_distance_history.clear()
+            self._hand_details = []
+            self._last_landmarks_at = 0.0
+            self._action_marks.clear()
+            self._faces = []
+            self._face_at = 0.0
             self._reset_pointer()
             self._prev_gray = None
             self._prev_tip = None
@@ -1114,8 +1305,11 @@ class GestureService:
         import cv2
         import numpy as np
 
+        camera = self._camera
         wants_overlay = bool(
-            self._camera is not None and self._camera.has_clients()
+            camera is not None
+            and camera.has_clients()
+            and _overlay_wanted(camera)
         )
         detect_frame = frame
         detect_width = int(self._settings.get("detection_width") or 480)
@@ -1138,99 +1332,113 @@ class GestureService:
         hand_landmarks = result.hand_landmarks or []
         handedness = result.handedness or []
         self._hands = len(hand_landmarks)
-        primary = None
-        if hand_landmarks:
-            primary = max(
-                hand_landmarks,
-                key=lambda points: (
-                    (_bbox(points)[2] - _bbox(points)[0])
-                    * (_bbox(points)[3] - _bbox(points)[1])
+        tracks = self._track_hands(
+            hand_landmarks,
+            handedness,
+            mirrored=self._frame_mirrored(),
+        )
+        faces = self._detect_faces(detect_frame)
+
+        overlay = frame.copy() if (wants_overlay and hand_landmarks) else None
+        labels = []
+        action_label = ""
+        two_label = ""
+
+        if len(tracks) >= 2 and self._settings["two_hands"].get(
+            "enabled", True
+        ):
+            points = [item[1] for item in tracks[:2]]
+            # Порядок рук в результате MediaPipe не гарантирован:
+            # сортируем по X, иначе угол поворота скачет на 180°.
+            points.sort(key=lambda hand: _hand_center(hand)[0])
+            now_hands = time.monotonic()
+            metrics = self._two_hand_metrics(points)
+            previous = self._two_hand_previous
+            if previous and now_hands - previous[2] > 0.75:
+                previous = None
+            self._two_distance_history.append((now_hands, metrics[0]))
+            candidate = _two_hand_gesture(
+                points,
+                previous,
+                self._settings["two_hands"],
+                self._two_distance_history,
+            )
+            if candidate or previous is None:
+                self._two_hand_previous = (
+                    metrics[0],
+                    metrics[1],
+                    now_hands,
+                )
+            two_label = self._two_stabilizer.update(
+                candidate, self._settings
+            )
+        else:
+            self._two_hand_previous = None
+            self._two_distance_history.clear()
+            self._two_stabilizer.decay()
+
+        primary_track = None
+        if tracks:
+            primary_track = max(
+                tracks,
+                key=lambda item: (
+                    (_bbox(item[1])[2] - _bbox(item[1])[0])
+                    * (_bbox(item[1])[3] - _bbox(item[1])[1])
                 ),
             )
-            side = ""
-            if handedness and handedness[0]:
-                side = handedness[0][0].category_name or ""
-            self._hand = side
 
-        # Без рук рисовать нечего: не копируем и не кодируем кадр,
-        # чтобы MJPEG-превью показывало сырой поток телефона.
-        overlay = frame.copy() if (wants_overlay and hand_landmarks) else None
-        label = ""
-        action_label = ""
-        candidate = ""
-        pinch = 1.0
-        if primary is not None:
-            if self._hands >= 2 and self._settings["two_hands"].get(
-                "enabled", True
-            ):
-                now_hands = time.monotonic()
-                metrics = self._two_hand_metrics(hand_landmarks)
-                previous = self._two_hand_previous
-                if previous and now_hands - previous[2] > 0.75:
-                    previous = None
-                candidate = _two_hand_gesture(
-                    hand_landmarks,
-                    previous,
-                    self._settings["two_hands"],
-                )
-                if candidate or previous is None:
-                    self._two_hand_previous = (
-                        metrics[0],
-                        metrics[1],
-                        now_hands,
-                    )
-            else:
-                self._two_hand_previous = None
-                history = self._history if self._hands == 1 else None
-                if history is not None:
-                    history.append(
-                        (
-                            time.monotonic(),
-                            float(primary[0].x),
-                            float(primary[0].y),
-                        )
-                    )
-                dynamic_settings = self._settings["dynamic"]
-                candidate, _fingers, pinch = _gesture_from_landmarks(
-                    primary,
-                    history,
-                    swipe_window=(
-                        float(dynamic_settings.get("window_ms") or 450)
-                        / 1000.0
-                    ),
-                    swipe_distance=float(
-                        dynamic_settings.get("swipe_distance") or 0.17
-                    ),
-                    circle_min_angle=int(
-                        dynamic_settings.get("circle_min_angle") or 300
-                    ),
-                )
-                size = _hand_size(primary)
-                self._size_history.append((time.monotonic(), size))
-                dynamic = self._size_dynamic()
-                if dynamic and candidate in {"open_palm", "point"}:
-                    candidate = dynamic
-
-            label = self._stabilize(candidate)
-            pointer_action = self._pointer_update(
-                primary, candidate, frame, pinch
-            )
-            if pointer_action:
-                action_label = pointer_action
-            if overlay is not None:
-                self._draw(overlay, hand_landmarks, label)
-            if label:
-                emitted = self._emit(label, primary)
-                action_label = emitted or action_label
+        if two_label:
+            # Двухручная комбинация приоритетнее одиночных жестов.
+            action_label = self._emit(
+                two_label,
+                None,
+                side="both",
+                hands=len(tracks),
+            ) or action_label
+            for track, _points in tracks:
+                track.stabilizer.decay()
+            labels = [
+                (track.gesture, track.side, track.confidence)
+                for track, _points in tracks
+            ]
         else:
-            self._hand = ""
-            self._two_hand_previous = None
-            self._size_history.clear()
-            self._decay_candidate()
-            self._pointer_lost()
-            if overlay is not None:
-                self._draw(overlay, [], "")
+            for track, points in tracks:
+                candidate, pinch, emitted = self._hand_gesture(
+                    track, points
+                )
+                if candidate:
+                    track.gesture = candidate
+                if track.gesture:
+                    labels.append(
+                        (track.gesture, track.side, track.confidence)
+                    )
+                if emitted:
+                    action_label = self._emit(
+                        emitted,
+                        points,
+                        side=track.side,
+                        hands=len(tracks),
+                        track=track,
+                    ) or action_label
+                if primary_track is not None and track is primary_track[0]:
+                    pointer_action = self._pointer_update(
+                        points, candidate, frame, pinch
+                    )
+                    if pointer_action:
+                        action_label = pointer_action
+            if not tracks:
+                self._hand = ""
+                self._size_history.clear()
+                self._pointer_lost()
 
+        self._hand = primary_track[0].side if primary_track else ""
+        if overlay is not None:
+            self._draw(
+                overlay,
+                [item[1] for item in tracks],
+                labels,
+            )
+        self._publish_landmarks(tracks, two_label, frame.shape, faces)
         self._publish_overlay(overlay)
         self._frames += 1
         now = time.monotonic()
@@ -1240,10 +1448,200 @@ class GestureService:
             self._frames = 0
             self._fps_mark = now
         with self._lock:
-            self._last_gesture = label or self._last_gesture
+            if labels:
+                self._last_gesture = labels[0][0] or self._last_gesture
             if action_label:
                 self._last_action = action_label
                 self._last_at = time.time()
+
+    def _track_hands(self, hands, handedness, mirrored):
+        """Сопоставляет руки между кадрами и хранит состояние каждой."""
+
+        now = time.monotonic()
+        tracks = [
+            track
+            for track in self._tracks
+            if now - track.last_seen <= 0.6
+        ]
+        used = set()
+        result = []
+        for index, points in enumerate(hands):
+            center = _hand_center(points)
+            best = None
+            best_distance = 0.22
+            for track in tracks:
+                if track.track_id in used:
+                    continue
+                distance = math.hypot(
+                    center[0] - track.center[0],
+                    center[1] - track.center[1],
+                )
+                if distance < best_distance:
+                    best_distance = distance
+                    best = track
+            if best is None:
+                best = _HandTrack(self._next_track_id)
+                self._next_track_id += 1
+                tracks.append(best)
+            used.add(best.track_id)
+            best.center = center
+            best.last_seen = now
+            side, score = self._handedness_for(
+                handedness, index, mirrored
+            )
+            best.side = side
+            best.confidence = score
+            result.append((best, points))
+        self._tracks = tracks
+        return result
+
+    @staticmethod
+    def _handedness_for(handedness, index, mirrored):
+        side = ""
+        score = 0.0
+        if index < len(handedness) and handedness[index]:
+            entry = handedness[index][0]
+            side = str(getattr(entry, "category_name", "") or "").strip()
+            score = float(getattr(entry, "score", 0.0) or 0.0)
+        if side in {"Left", "Right"} and not mirrored:
+            # MediaPipe определяет handedness для зеркального (селфи)
+            # кадра. Для задней камеры метки нужно поменять местами.
+            side = "Right" if side == "Left" else "Left"
+        return (side if side in {"Left", "Right"} else ""), round(score, 3)
+
+    def _frame_mirrored(self):
+        camera = self._camera
+        settings = getattr(camera, "settings", None)
+        if isinstance(settings, dict):
+            return bool(settings.get("mirror", False))
+        return bool(self._settings.get("mirror", False))
+
+    def _detect_faces(self, frame):
+        """Ищет лица каскадом OpenCV не чаще двух раз в секунду.
+
+        Полноценная нейросеть лица на i3 конкурирует с MediaPipe за
+        CPU, а каскад Хаара даёт достаточный сигнал «человек в кадре»
+        почти бесплатно.
+        """
+
+        now = time.monotonic()
+        if not self._settings.get("face_detection", True):
+            self._faces = []
+            return self._faces
+        if now - self._face_at < 0.5:
+            return self._faces
+        self._face_at = now
+        if self._face_failed:
+            return self._faces
+        try:
+            import cv2
+
+            if self._face_cascade is None:
+                path = (
+                    cv2.data.haarcascades
+                    + "haarcascade_frontalface_default.xml"
+                )
+                cascade = cv2.CascadeClassifier(path)
+                if cascade.empty():
+                    self._face_failed = True
+                    return self._faces
+                self._face_cascade = cascade
+            height, width = frame.shape[:2]
+            if width <= 0 or height <= 0:
+                return self._faces
+            scale = min(1.0, 240.0 / width)
+            if scale < 1.0:
+                small = cv2.resize(
+                    frame,
+                    (max(1, int(width * scale)), max(1, int(height * scale))),
+                    interpolation=cv2.INTER_AREA,
+                )
+            else:
+                small = frame
+            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+            found = self._face_cascade.detectMultiScale(
+                gray,
+                scaleFactor=1.15,
+                minNeighbors=4,
+                minSize=(32, 32),
+            )
+            small_h, small_w = gray.shape[:2]
+            faces = []
+            for x, y, w, h in found[:4]:
+                faces.append(
+                    [
+                        round(float(x) / small_w, 4),
+                        round(float(y) / small_h, 4),
+                        round(float(w) / small_w, 4),
+                        round(float(h) / small_h, 4),
+                    ]
+                )
+            self._faces = faces
+        except Exception:
+            self._face_failed = True
+        return self._faces
+
+    def _hand_gesture(self, track, points):
+        """Считает жест для одной руки с её собственной историей."""
+
+        now = time.monotonic()
+        track.history.append(
+            (now, float(points[0].x), float(points[0].y))
+        )
+        dynamic = self._settings["dynamic"]
+        candidate, _fingers, pinch = _gesture_from_landmarks(
+            points,
+            track.history,
+            swipe_window=(
+                float(dynamic.get("window_ms") or 450) / 1000.0
+            ),
+            swipe_distance=float(
+                dynamic.get("swipe_distance") or 0.17
+            ),
+            circle_min_angle=int(
+                dynamic.get("circle_min_angle") or 300
+            ),
+        )
+        track.size_history.append((now, _hand_size(points)))
+        push_pull = self._size_dynamic(track.size_history)
+        if push_pull and candidate in {"open_palm", "point"}:
+            candidate = push_pull
+        emitted = track.stabilizer.update(candidate, self._settings)
+        return candidate, pinch, emitted
+
+    def _publish_landmarks(self, tracks, two_label, shape, faces=None):
+        camera = self._camera
+        publish = getattr(camera, "publish_landmarks", None)
+        if not callable(publish):
+            return
+        height, width = shape[:2]
+        self._landmarks_seq += 1
+        hands = [
+            {
+                "id": track.track_id,
+                "side": track.side,
+                "gesture": track.gesture,
+                "score": track.confidence,
+                "points": [
+                    [round(float(point.x), 4), round(float(point.y), 4)]
+                    for point in points
+                ],
+            }
+            for track, points in tracks
+        ]
+        self._hand_details = hands
+        self._last_landmarks_at = time.time()
+        publish(
+            {
+                "seq": self._landmarks_seq,
+                "ts": round(time.time(), 3),
+                "width": int(width),
+                "height": int(height),
+                "two_hand": two_label,
+                "hands": hands,
+                "faces": faces or [],
+            }
+        )
 
     def _two_hand_metrics(self, hands):
         left_center = _hand_center(hands[0])
@@ -1260,13 +1658,14 @@ class GestureService:
         )
         return distance, angle
 
-    def _size_dynamic(self):
-        if len(self._size_history) < 5:
+    def _size_dynamic(self, history=None):
+        history = self._size_history if history is None else history
+        if len(history) < 5:
             return ""
         now = time.monotonic()
         recent = [
             size
-            for stamp, size in self._size_history
+            for stamp, size in history
             if now - stamp <= 0.8
         ]
         if len(recent) < 5 or recent[0] <= 0:
@@ -1438,66 +1837,15 @@ class GestureService:
         self._pointer_active = False
         self._prev_tip = None
 
-    def _stabilize(self, candidate):
-        now = time.monotonic()
-        if not candidate:
-            self._decay_candidate()
-            return ""
-        if candidate == self._candidate:
-            self._candidate_frames += 1
-        else:
-            self._candidate = candidate
-            self._candidate_frames = 1
-            self._candidate_since = now
-
-        hold = HOLD_FRAMES.get(
-            candidate, int(self._settings.get("stability_frames") or 3)
-        )
-        if self._candidate_frames < hold:
-            return ""
-        dynamic_prefixes = (
-            "swipe_",
-            "circle_",
-            "zoom_",
-            "rotate_",
-            "push",
-            "pull",
-            "clap",
-        )
-        if (
-            not candidate.startswith(dynamic_prefixes)
-            and now - self._candidate_since < 0.22
-        ):
-            return ""
-        if candidate == self._last_emitted:
-            return ""
-        # Для динамических жестов не нужен долгий cooldown.
-        cooldown = float(self._settings.get("cooldown_ms") or 900) / 1000.0
-        if candidate.startswith(dynamic_prefixes):
-            cooldown = min(cooldown, 0.55)
-        if now - self._last_emit < cooldown:
-            return ""
-        self._last_emit = now
-        self._last_emitted = candidate
-        self._release_mark = now
-        self._history.clear()
-        return candidate
-
-    def _decay_candidate(self):
-        now = time.monotonic()
-        if self._last_emitted and now - self._release_mark > 0.5:
-            self._last_emitted = ""
-        if self._candidate and self._candidate_frames:
-            self._candidate_frames = max(0, self._candidate_frames - 1)
-            if self._candidate_frames == 0:
-                self._candidate = ""
-
     def _publish_overlay(self, frame):
         if self._camera is None or frame is None:
             return
         try:
             if not self._camera.has_clients():
                 # Никто не смотрит MJPEG — кодировать JPEG незачем.
+                return
+            if not _overlay_wanted(self._camera):
+                # Клиент смотрит сырой поток: скелет рисуется в браузере.
                 return
             now = time.monotonic()
             interval = 1.0 / max(1.0, performance.overlay_fps())
@@ -1510,11 +1858,19 @@ class GestureService:
         except Exception as error:
             self._error = f"Overlay: {error}"
 
-    def _draw(self, frame, hands, label):
+    def _draw(self, frame, hands, labels):
         import cv2
 
         height, width = frame.shape[:2]
-        for points in hands:
+        colors = {
+            "Left": (255, 190, 80),
+            "Right": (80, 210, 255),
+        }
+        for index, points in enumerate(hands):
+            label, side, _score = (
+                labels[index] if index < len(labels) else ("", "", 0.0)
+            )
+            color = colors.get(side, (60, 200, 255))
             for start, end in HAND_CONNECTIONS:
                 if start >= len(points) or end >= len(points):
                     continue
@@ -1524,7 +1880,7 @@ class GestureService:
                     frame,
                     (int(a.x * width), int(a.y * height)),
                     (int(b.x * width), int(b.y * height)),
-                    (60, 200, 255),
+                    color,
                     2,
                     cv2.LINE_AA,
                 )
@@ -1533,30 +1889,48 @@ class GestureService:
                     frame,
                     (int(point.x * width), int(point.y * height)),
                     3,
-                    (255, 210, 80),
+                    (255, 255, 255),
                     -1,
                     cv2.LINE_AA,
                 )
-        if label:
-            text = GESTURE_LABELS_EN.get(label, label)
-            cv2.rectangle(frame, (8, 8), (8 + 9 * len(text), 34), (0, 0, 0), -1)
-            cv2.putText(
-                frame,
-                text,
-                (14, 28),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.6,
-                (90, 230, 160),
-                2,
-                cv2.LINE_AA,
+            text = " ".join(
+                part
+                for part in (
+                    side.upper(),
+                    GESTURE_LABELS_EN.get(label, label),
+                )
+                if part
             )
+            if text:
+                box = _bbox(points)
+                x = max(4, min(width - 4, int(box[0] * width)))
+                y = max(22, min(height - 4, int(box[1] * height) - 8))
+                cv2.putText(
+                    frame,
+                    text,
+                    (x, y),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.55,
+                    color,
+                    2,
+                    cv2.LINE_AA,
+                )
 
     # ------------------------------------------------------------------
     # Действия
     # ------------------------------------------------------------------
 
-    def _emit(self, label, landmarks):
-        action = self._active_actions().get(label)
+    def _actions_for_side(self, side):
+        name = str(side or "").strip().lower()
+        mapping = self._settings.get("hand_profiles") or {}
+        profile = str(mapping.get(name) or "").strip().lower()
+        profiles = self._settings.get("profiles") or {}
+        if profile and profile in profiles:
+            return profiles[profile]
+        return self._active_actions()
+
+    def _emit(self, label, landmarks, side="", hands=0, track=None):
+        action = self._actions_for_side(side).get(label)
         if not isinstance(action, dict):
             action = {"kind": "none"}
         action_name = str(
@@ -1565,7 +1939,20 @@ class GestureService:
             or action.get("kind")
             or "none"
         )
-        self._publish_ui_event(label, action_name, landmarks)
+        self._publish_ui_event(
+            label, action_name, landmarks, side=side, hands=hands
+        )
+        now = time.monotonic()
+        mark_key = (label, action_name)
+        if (
+            side != "both"
+            and action_name != "none"
+            and now - self._action_marks.get(mark_key, 0.0) < 0.6
+        ):
+            # Та же команда уже сработала с другой руки: не дублируем
+            # «Слушаю» или переключение громкости дважды подряд.
+            return action_name
+        self._action_marks[mark_key] = now
         try:
             self._execute(label, action)
         except Exception as error:
@@ -1573,7 +1960,7 @@ class GestureService:
             log.info("[GESTURES] Ошибка действия %s: %s", label, error)
         return action_name
 
-    def _publish_ui_event(self, label, action_name, landmarks):
+    def _publish_ui_event(self, label, action_name, landmarks, side="", hands=0):
         try:
             from app.main import publish_ui_event
 
@@ -1583,9 +1970,17 @@ class GestureService:
                     "name": label,
                     "label": GESTURE_LABELS.get(label, label),
                     "action": action_name,
-                    "hand": self._hand,
-                    "hands": self._hands,
+                    "hand": side or self._hand,
+                    "hands": int(hands or self._hands),
                     "profile": self._settings.get("profile", "media"),
+                    "per_hand": [
+                        {
+                            "side": item.get("side", ""),
+                            "gesture": item.get("gesture", ""),
+                            "score": item.get("score", 0),
+                        }
+                        for item in self._hand_details
+                    ],
                 },
             )
         except Exception:
@@ -1741,6 +2136,21 @@ class GestureService:
                 "model_ready": self._model_ready,
                 "hand": self._hand,
                 "hands": self._hands,
+                "hands_detail": [
+                    {
+                        "side": item.get("side", ""),
+                        "gesture": item.get("gesture", ""),
+                        "gesture_label": GESTURE_LABELS.get(
+                            item.get("gesture", ""),
+                            item.get("gesture", ""),
+                        ),
+                        "score": item.get("score", 0),
+                    }
+                    for item in self._hand_details
+                ],
+                "landmarks_at": self._last_landmarks_at,
+                "faces": len(self._faces),
+                "person_present": bool(self._faces),
                 "last_gesture": self._last_gesture,
                 "last_gesture_label": GESTURE_LABELS.get(
                     self._last_gesture, self._last_gesture
@@ -1750,6 +2160,9 @@ class GestureService:
                 "fps": self._fps,
                 "error": self._error,
                 "num_hands": self._settings.get("num_hands", 2),
+                "face_detection": bool(
+                    self._settings.get("face_detection", True)
+                ),
                 "cooldown_ms": self._settings.get("cooldown_ms", 900),
                 "profile": self._settings.get("profile", "media"),
                 "profile_label": PROFILE_LABELS.get(

@@ -668,6 +668,36 @@ class UiBridge:
     def get_camera_stream_url(self):
         return {"url": self.camera_stream_url()}
 
+    def get_scheduler(self):
+        from app.scheduler import get_scheduler
+
+        scheduler = get_scheduler()
+        return {
+            "status": scheduler.status(),
+            "jobs": _json_safe(scheduler.list()),
+        }
+
+    def scheduler_action(self, payload):
+        from app.scheduler import get_scheduler
+
+        payload = payload if isinstance(payload, dict) else {}
+        action = str(payload.get("action") or "").strip().lower()
+        identifier = str(
+            payload.get("id") or payload.get("name") or ""
+        ).strip()
+        scheduler = get_scheduler()
+        if action == "run":
+            job = scheduler.run_now(identifier)
+            if job is None:
+                raise ValueError("Задание не найдено.")
+        elif action == "remove":
+            scheduler.remove(identifier)
+        elif action == "toggle":
+            scheduler.set_enabled(identifier, bool(payload.get("enabled")))
+        else:
+            raise ValueError(f"Неизвестное действие: {action}")
+        return self.get_scheduler()
+
     def get_pairing(self, consumer="default"):
         """Ссылка и QR для подключения телефона (только локально).
 
@@ -902,6 +932,8 @@ class UiBridge:
             "set_language": lambda: self.set_language(payload),
             "get_camera": lambda: self.get_camera(),
             "get_camera_stream_url": lambda: self.get_camera_stream_url(),
+            "get_scheduler": lambda: self.get_scheduler(),
+            "scheduler_action": lambda: self.scheduler_action(payload),
             "get_pairing": lambda: self.get_pairing(consumer),
             "camera_look": lambda: self.camera_look(payload),
             "set_camera": lambda: self.set_camera(payload),

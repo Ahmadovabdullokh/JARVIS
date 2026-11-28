@@ -20,19 +20,19 @@ log = get_logger(__name__)
 
 QUALITY_PRESETS = {
     "performance": {
-        "stream_fps": 12.0,
-        "jpeg_quality": 74,
+        "stream_fps": 24.0,
+        "jpeg_quality": 72,
         "sharpness": 0.2,
     },
     "balanced": {
-        "stream_fps": 20.0,
-        "jpeg_quality": 82,
-        "sharpness": 0.35,
+        "stream_fps": 24.0,
+        "jpeg_quality": 76,
+        "sharpness": 0.3,
     },
     "quality": {
         "stream_fps": 30.0,
-        "jpeg_quality": 88,
-        "sharpness": 0.5,
+        "jpeg_quality": 80,
+        "sharpness": 0.4,
     },
 }
 
@@ -326,7 +326,9 @@ class CameraService:
 
     def __init__(self):
         self._lock = threading.RLock()
-        self._frame_lock = threading.Lock()
+        self._frame_lock = threading.RLock()
+        self._jpeg_cond = threading.Condition(self._frame_lock)
+        self._landmarks_cond = threading.Condition()
         self._listeners_lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = None
@@ -336,11 +338,19 @@ class CameraService:
         self._latest_frame_at = 0.0
         self._raw_jpeg = b""
         self._raw_jpeg_at = 0.0
+        self._raw_seq = 0
         self._overlay_jpeg = b""
         self._overlay_jpeg_at = 0.0
+        self._overlay_seq = 0
+        self._landmarks = {}
+        self._landmarks_seq = 0
+        self._landmarks_at = 0.0
         self._fps = 0.0
         self._frame_count = 0
         self._fps_mark = time.monotonic()
+        self._stream_frames = 0
+        self._stream_fps = 0.0
+        self._stream_mark = time.monotonic()
         self._error = ""
         self._running = False
         self._actual_width = 0
@@ -349,6 +359,7 @@ class CameraService:
         self._capture_fps = 0.0
         self._started_at = 0.0
         self._clients = 0
+        self._overlay_clients = 0
         self._client_lock = threading.Lock()
         self._ingest_lock = threading.Lock()
         self._last_ingest_at = 0.0
@@ -418,13 +429,21 @@ class CameraService:
         self._running = False
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=3.0)
-        with self._frame_lock:
+        with self._jpeg_cond:
             self._latest_frame = None
             self._raw_jpeg = b""
             self._overlay_jpeg = b""
             self._latest_frame_at = 0.0
             self._raw_jpeg_at = 0.0
             self._overlay_jpeg_at = 0.0
+            self._raw_seq += 1
+            self._overlay_seq += 1
+            self._jpeg_cond.notify_all()
+        with self._landmarks_cond:
+            self._landmarks = {}
+            self._landmarks_at = 0.0
+            self._landmarks_seq += 1
+            self._landmarks_cond.notify_all()
         with self._lock:
             self._external_at = 0.0
             self._external_device = ""
@@ -611,9 +630,11 @@ class CameraService:
                     last_stream = now
                     jpeg = self._encode_jpeg(frame)
                     if jpeg:
-                        with self._frame_lock:
+                        with self._jpeg_cond:
                             self._raw_jpeg = jpeg
                             self._raw_jpeg_at = time.time()
+                            self._raw_seq += 1
+                            self._jpeg_cond.notify_all()
 
                 if now - last_analyze >= analyze_interval:
                     last_analyze = now
@@ -759,9 +780,41 @@ class CameraService:
 
         if not jpeg:
             return
-        with self._frame_lock:
+        with self._jpeg_cond:
             self._overlay_jpeg = bytes(jpeg)
             self._overlay_jpeg_at = float(when or time.time())
+            self._overlay_seq += 1
+            self._jpeg_cond.notify_all()
+
+    def publish_landmarks(self, payload):
+        """Публикует координаты рук для отрисовки скелета в браузере."""
+
+        if not isinstance(payload, dict):
+            return
+        with self._landmarks_cond:
+            self._landmarks = dict(payload)
+            self._landmarks_at = time.time()
+            self._landmarks_seq += 1
+            self._landmarks_cond.notify_all()
+
+    def wait_for_landmarks(self, after_seq=0, timeout=1.0):
+        """Ждёт новый пакет landmarks; возвращает (seq, payload)."""
+
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self._landmarks_cond:
+            while True:
+                if self._landmarks_seq != after_seq and self._landmarks:
+                    return self._landmarks_seq, dict(self._landmarks)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return 0, {}
+                self._landmarks_cond.wait(remaining)
+
+    def wants_overlay(self):
+        """Запросил ли хотя бы один MJPEG-клиент скелет поверх видео."""
+
+        with self._client_lock:
+            return self._overlay_clients > 0
 
     def has_clients(self):
         """Есть ли MJPEG-зрители (страница камеры открыта)."""
@@ -849,9 +902,11 @@ class CameraService:
             # на нём): пересылаем байты в MJPEG без декодирования —
             # это позволяет держать 30 fps на i3.
             width, height = _jpeg_dimensions(jpeg)
-            with self._frame_lock:
+            with self._jpeg_cond:
                 self._raw_jpeg = bytes(jpeg)
                 self._raw_jpeg_at = now
+                self._raw_seq += 1
+                self._jpeg_cond.notify_all()
                 if width and height:
                     self._actual_width = int(width)
                     self._actual_height = int(height)
@@ -887,11 +942,13 @@ class CameraService:
             encoded = self._encode_jpeg(frame)
 
         height, width = frame.shape[:2]
-        with self._frame_lock:
+        with self._jpeg_cond:
             self._latest_frame = frame
             self._latest_frame_at = now
             self._raw_jpeg = encoded or bytes(jpeg)
             self._raw_jpeg_at = now
+            self._raw_seq += 1
+            self._jpeg_cond.notify_all()
             self._actual_width = int(width)
             self._actual_height = int(height)
             self._external_at = now
@@ -943,13 +1000,14 @@ class CameraService:
         timeout = float(self._settings.get("phone_timeout") or 5.0)
         return time.time() - external_at <= timeout
 
-    def latest_jpeg(self):
+    def latest_jpeg(self, prefer_overlay=True):
         now = time.time()
         if self._phone_frames_fresh() is False:
             return b""
-        with self._frame_lock:
+        with self._jpeg_cond:
             if (
-                self._overlay_jpeg
+                prefer_overlay
+                and self._overlay_jpeg
                 # Свежесть чуть больше интервала overlay (6–12 fps):
                 # после того как руки убраны, стрим быстро возвращается
                 # к сырому потоку телефона.
@@ -960,8 +1018,36 @@ class CameraService:
                 return self._raw_jpeg
         return b""
 
+    def latest_raw_jpeg(self):
+        return self.latest_jpeg(prefer_overlay=False)
+
+    def wait_for_jpeg(self, after_seq=0, timeout=1.0, overlay=False):
+        """Ждёт новый JPEG, не опрашивая буфер в цикле.
+
+        Возвращает (seq, jpeg). ``seq`` нужен клиенту, чтобы не
+        отправлять один и тот же кадр дважды и не копить очередь.
+        """
+
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self._jpeg_cond:
+            while True:
+                seq = self._overlay_seq if overlay else self._raw_seq
+                if seq != after_seq:
+                    jpeg = (
+                        self._overlay_jpeg
+                        if overlay
+                        else self._raw_jpeg
+                    )
+                    if jpeg:
+                        return seq, jpeg
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return 0, b""
+                self._jpeg_cond.wait(remaining)
+
     def snapshot_jpeg(self):
-        jpeg = self.latest_jpeg()
+        # Vision и снимки не должны видеть нарисованный скелет.
+        jpeg = self.latest_jpeg(prefer_overlay=False)
         if jpeg:
             return jpeg
         if self._phone_frames_fresh() is False:
@@ -972,17 +1058,21 @@ class CameraService:
             return b""
         return self._encode_jpeg(frame)
 
-    def acquire_client(self):
+    def acquire_client(self, overlay=False):
         limit = int(self._settings.get("max_clients") or 4)
         with self._client_lock:
             if self._clients >= limit:
                 return False
             self._clients += 1
+            if overlay:
+                self._overlay_clients += 1
             return True
 
-    def release_client(self):
+    def release_client(self, overlay=False):
         with self._client_lock:
             self._clients = max(0, self._clients - 1)
+            if overlay:
+                self._overlay_clients = max(0, self._overlay_clients - 1)
 
     def is_running(self):
         with self._lock:
@@ -1001,6 +1091,9 @@ class CameraService:
             last_frame = self._latest_frame_at
             width = self._actual_width
             height = self._actual_height
+        with self._landmarks_cond:
+            landmarks_seq = self._landmarks_seq
+            landmarks_at = self._landmarks_at
         return {
             "enabled": bool(settings.get("enabled")),
             "running": running,
@@ -1036,6 +1129,13 @@ class CameraService:
             ),
             "error": self._error,
             "clients": self._clients,
+            "overlay_clients": self._overlay_clients,
+            "landmarks_seq": landmarks_seq,
+            "landmarks_age": (
+                round(time.time() - landmarks_at, 2)
+                if landmarks_at
+                else None
+            ),
             "last_frame_age": (
                 round(time.time() - last_frame, 2) if last_frame else None
             ),

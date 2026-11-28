@@ -72,6 +72,27 @@ class DirectApplicationCommandTests(unittest.TestCase):
             all(call.args == ("browser",) for call in open_app.call_args_list)
         )
 
+    def test_search_preserves_argument_case(self):
+        with patch.object(
+            self.agent, "web_search", return_value="ok"
+        ) as web_search:
+            self.agent.handle("найди Москва Сити")
+        self.assertEqual(web_search.call_args.args[0], "Москва Сити")
+
+    def test_youtube_search_preserves_argument_case(self):
+        with patch.object(
+            self.agent, "youtube_search", return_value="ok"
+        ) as youtube_search:
+            self.agent.handle("найди на ютубе Москва")
+        self.assertEqual(youtube_search.call_args.args[0], "Москва")
+
+    def test_weather_preserves_city_case(self):
+        with patch.object(
+            self.agent, "weather_search", return_value="ok"
+        ) as weather_search:
+            self.agent.handle("какая погода в Москве")
+        self.assertEqual(weather_search.call_args.args[0], "Москве")
+
     def test_open_youtube_reports_browser_failure(self):
         with patch("app.pc_agent.open_url", return_value=False):
             self.assertIn("не удалось", self.agent.open_youtube().lower())

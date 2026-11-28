@@ -148,6 +148,7 @@ READ_ONLY_METHODS = {
     "get_audit",
     "get_camera",
     "get_camera_stream_url",
+    "get_scheduler",
     "camera_look",
 }
 
@@ -685,7 +686,7 @@ def make_handler(bridge, token, allowed_methods=None):
                     return True
             return self._authorized()
 
-        def _stream_camera(self):
+        def _stream_camera(self, overlay=False):
             camera = get_camera_service()
             if not camera.is_running():
                 self._send_json(
@@ -693,7 +694,15 @@ def make_handler(bridge, token, allowed_methods=None):
                     503,
                 )
                 return
-            if not camera.acquire_client():
+            acquire = getattr(camera, "acquire_client", None)
+            if callable(acquire):
+                try:
+                    acquired = acquire(overlay=overlay)
+                except TypeError:
+                    acquired = acquire()
+            else:
+                acquired = True
+            if not acquired:
                 self._send_json(
                     {"ok": False, "error": "too many camera clients"},
                     503,
@@ -712,13 +721,20 @@ def make_handler(bridge, token, allowed_methods=None):
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.end_headers()
                 self.close_connection = True
-                last_sent = None
+                seq = 0
+                waiter = getattr(camera, "wait_for_jpeg", None)
                 while camera.is_running():
-                    jpeg = camera.latest_jpeg()
-                    if not jpeg or jpeg is last_sent:
-                        time.sleep(0.02)
+                    if callable(waiter):
+                        seq, jpeg = waiter(
+                            seq, timeout=1.0, overlay=overlay
+                        )
+                    else:
+                        jpeg = camera.latest_jpeg()
+                        if not jpeg:
+                            time.sleep(0.02)
+                            continue
+                    if not jpeg:
                         continue
-                    last_sent = jpeg
                     header = (
                         b"Content-Type: image/jpeg\r\n"
                         b"Content-Length: "
@@ -730,7 +746,6 @@ def make_handler(bridge, token, allowed_methods=None):
                     self.wfile.write(jpeg)
                     self.wfile.write(b"\r\n")
                     self.wfile.flush()
-                    time.sleep(0.01)
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
             except Exception as error:
@@ -740,7 +755,53 @@ def make_handler(bridge, token, allowed_methods=None):
                     error,
                 )
             finally:
-                camera.release_client()
+                release = getattr(camera, "release_client", None)
+                if callable(release):
+                    try:
+                        release(overlay=overlay)
+                    except TypeError:
+                        release()
+
+        def _stream_landmarks(self):
+            """Отдаёт координаты рук по SSE для отрисовки в браузере."""
+
+            camera = get_camera_service()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            self.close_connection = True
+            seq = 0
+            waiter = getattr(camera, "wait_for_landmarks", None)
+            try:
+                self.wfile.write(b"retry: 1500\n\n")
+                self.wfile.flush()
+                while camera.is_running():
+                    if not callable(waiter):
+                        time.sleep(1.0)
+                        continue
+                    seq, payload = waiter(seq, timeout=1.0)
+                    if not payload:
+                        self.wfile.write(b": ping\n\n")
+                        self.wfile.flush()
+                        continue
+                    data = json.dumps(
+                        payload, ensure_ascii=False, separators=(",", ":")
+                    )
+                    self.wfile.write(
+                        b"data: " + data.encode("utf-8") + b"\n\n"
+                    )
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            except Exception as error:
+                log.info(
+                    "[CAMERA LANDMARKS] %s: %s",
+                    type(error).__name__,
+                    error,
+                )
 
         def do_GET(self):
             parsed = urlparse(self.path)
@@ -763,7 +824,16 @@ def make_handler(bridge, token, allowed_methods=None):
                 if not self._camera_authorized(query):
                     self._reject()
                     return
-                self._stream_camera()
+                overlay = str(
+                    (query.get("overlay") or ["0"])[0]
+                ).strip().lower() in {"1", "true", "yes", "on"}
+                self._stream_camera(overlay=overlay)
+                return
+            if path == "/camera/landmarks":
+                if not self._camera_authorized(query):
+                    self._reject()
+                    return
+                self._stream_landmarks()
                 return
             if "token" in query and path in {"/", "/index.html"}:
                 self._login_via_query(query)

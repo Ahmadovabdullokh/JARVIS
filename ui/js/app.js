@@ -113,6 +113,12 @@
     cameraStreamErrorAt: 0,
     cameraStreamLoading: false,
     cameraBackground: true,
+    landmarks: null,
+    landmarksAt: 0,
+    landmarkSource: null,
+    landmarkUrl: "",
+    landmarkSmooth: {},
+    landmarkRetry: 0,
     performance: null,
     cameraImmersive: true,
     cameraDrawerOpen: false,
@@ -204,6 +210,9 @@
     setMaxIterations: byId("set-max-iterations"),
     setMaxTokens: byId("set-max-tokens"),
     setToolTimeout: byId("set-tool-timeout"),
+    schedulerStatus: byId("scheduler-status"),
+    schedulerList: byId("scheduler-list"),
+    schedulerRefresh: byId("scheduler-refresh"),
     setNoiseK: byId("set-noise-k"),
     setMaxSpeech: byId("set-max-speech"),
     setSilence: byId("set-silence"),
@@ -226,6 +235,7 @@
     cameraToggle: byId("camera-toggle"),
     gestureToggle: byId("gesture-toggle"),
     cameraStream: byId("camera-stream"),
+    cameraOverlay: byId("camera-overlay"),
     cameraBackdrop: byId("camera-backdrop"),
     cameraPlaceholder: byId("camera-placeholder"),
     cameraBadge: byId("camera-badge"),
@@ -1462,6 +1472,26 @@
     }
     if (els.cameraFps) els.cameraFps.textContent = fps;
     if (els.cameraFpsDetail) els.cameraFpsDetail.textContent = fps;
+    if (els.cameraMeta) {
+      if (live) {
+        const handsCount = Number(gesture.hands || 0);
+        els.cameraMeta.textContent =
+          resolution + " · поток " + fps + " FPS" +
+          " · жесты " + String(gesture.fps || 0) + " FPS" +
+          " · рук: " + handsCount +
+          (gesture.running
+            ? (gesture.person_present
+              ? " · человек в кадре"
+              : " · лицо не видно")
+            : "");
+      } else if (running) {
+        els.cameraMeta.textContent = phoneSource
+          ? "Ожидаю кадры с телефона…"
+          : "Камера запущена, поток ещё не пришёл.";
+      } else {
+        els.cameraMeta.textContent = "Оптический контур готов.";
+      }
+    }
     if (els.cameraQuality) {
       els.cameraQuality.textContent = String(camera.quality || "—");
     }
@@ -1479,7 +1509,18 @@
     if (els.gestureStateDetail) {
       els.gestureStateDetail.textContent = gestureState;
     }
-    if (els.gestureHand) els.gestureHand.textContent = gesture.hand || "—";
+    if (els.gestureHand) {
+      const details = Array.isArray(gesture.hands_detail)
+        ? gesture.hands_detail
+        : [];
+      els.gestureHand.textContent = details.length
+        ? details.map(function (item) {
+          const side = item.side || "?";
+          const name = item.gesture_label || item.gesture;
+          return name ? side + ": " + name : side;
+        }).join(" · ")
+        : (gesture.hand || "-");
+    }
     if (els.gestureLast) {
       els.gestureLast.textContent = gesture.last_gesture_label || "—";
     }
@@ -1581,6 +1622,7 @@
         els.cameraStream.removeAttribute("src");
       }
       els.cameraStream.hidden = true;
+      stopLandmarkStream();
       state.cameraStreamKey = "";
       state.cameraStreamLoading = false;
       if (els.cameraPlaceholder) els.cameraPlaceholder.hidden = false;
@@ -1614,10 +1656,12 @@
       if (els.cameraPlaceholder) els.cameraPlaceholder.hidden = true;
       if (els.cameraBackdrop) els.cameraBackdrop.classList.add("is-live");
       els.cameraStream.src = url;
+      startLandmarkStream(url);
       els.cameraStream.onerror = function () {
         state.cameraStreamError = true;
         state.cameraStreamErrorAt = Date.now();
         state.cameraStreamKey = "";
+        stopLandmarkStream();
         els.cameraStream.hidden = true;
         els.cameraStream.removeAttribute("src");
         if (onPage && els.cameraPlaceholder) {
@@ -1642,6 +1686,205 @@
         state.cameraStreamLoading = false;
         applyUrl("http://127.0.0.1:8765/camera.mjpg");
       });
+  }
+
+  function landmarkUrlFromStream(url) {
+    if (!url) return "";
+    try {
+      const parsed = new URL(url, window.location.href);
+      parsed.pathname = "/camera/landmarks";
+      parsed.searchParams.delete("ts");
+      parsed.searchParams.set("ts", String(Date.now()));
+      return parsed.toString();
+    } catch (error) {
+      return "";
+    }
+  }
+
+  function stopLandmarkStream() {
+    if (state.landmarkSource) {
+      try {
+        state.landmarkSource.close();
+      } catch (error) {
+        // Источник уже закрыт.
+      }
+      state.landmarkSource = null;
+    }
+    state.landmarkUrl = "";
+    state.landmarks = null;
+    state.landmarksAt = 0;
+    state.landmarkSmooth = {};
+  }
+
+  function startLandmarkStream(streamUrl) {
+    const url = landmarkUrlFromStream(streamUrl);
+    if (!url || !("EventSource" in window)) return;
+    if (state.landmarkSource && state.landmarkUrl === url) return;
+    stopLandmarkStream();
+    state.landmarkUrl = url;
+    let source;
+    try {
+      source = new EventSource(url);
+    } catch (error) {
+      return;
+    }
+    state.landmarkSource = source;
+    source.onopen = function () {
+      state.landmarkRetry = 0;
+    };
+    source.onmessage = function (event) {
+      try {
+        const payload = JSON.parse(event.data);
+        if (!payload || !Array.isArray(payload.hands)) return;
+        state.landmarks = payload;
+        state.landmarksAt = Date.now();
+      } catch (error) {
+        // Битный пакет пропускаем: следующий придёт через 80 мс.
+      }
+    };
+    source.onerror = function () {
+      if (state.landmarkSource !== source) return;
+      try {
+        source.close();
+      } catch (error) {
+        // Уже закрыт.
+      }
+      state.landmarkSource = null;
+      state.landmarkUrl = "";
+      if (!cameraStreamWanted()) return;
+      const delay = Math.min(5000, 800 + state.landmarkRetry * 700);
+      state.landmarkRetry += 1;
+      window.setTimeout(function () {
+        if (cameraStreamWanted() && !state.landmarkSource) {
+          const current = state.cameraStreamKey;
+          if (current) startLandmarkStream(current);
+        }
+      }, delay);
+    };
+  }
+
+  const HAND_CONNECTIONS = [
+    [0, 1], [1, 2], [2, 3], [3, 4],
+    [0, 5], [5, 6], [6, 7], [7, 8],
+    [5, 9], [9, 10], [10, 11], [11, 12],
+    [9, 13], [13, 14], [14, 15], [15, 16],
+    [13, 17], [17, 18], [18, 19], [19, 20],
+    [0, 17],
+  ];
+
+  function gestureLabel(name) {
+    const list = (state.gesture && state.gesture.gestures) || [];
+    for (let index = 0; index < list.length; index += 1) {
+      if (list[index].name === name) return list[index].label || name;
+    }
+    return name || "";
+  }
+
+  function drawCameraOverlay() {
+    window.requestAnimationFrame(drawCameraOverlay);
+    const canvas = els.cameraOverlay;
+    if (!canvas) return;
+    const visible = state.page === "camera" &&
+      cameraRunning() &&
+      els.cameraStream &&
+      !els.cameraStream.hidden;
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
+    if (!visible || !width || !height) return;
+    const dpr = window.devicePixelRatio || 1;
+    const pixelWidth = Math.round(width * dpr);
+    const pixelHeight = Math.round(height * dpr);
+    if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+      canvas.width = pixelWidth;
+      canvas.height = pixelHeight;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    const data = state.landmarks;
+    const fresh = data && Date.now() - state.landmarksAt < 1200;
+    if (!fresh || !els.cameraStream.getAttribute("src")) return;
+    const rect = els.cameraStream.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const naturalWidth = Number(data.width) || 640;
+    const naturalHeight = Number(data.height) || 480;
+    const scale = Math.max(
+      rect.width / naturalWidth,
+      rect.height / naturalHeight
+    );
+    const drawWidth = naturalWidth * scale;
+    const drawHeight = naturalHeight * scale;
+    const offsetX = rect.left + (rect.width - drawWidth) / 2;
+    const offsetY = rect.top + (rect.height - drawHeight) / 2;
+    const colors = { Left: "#ffbe50", Right: "#50d2ff" };
+
+    (data.faces || []).forEach(function (face) {
+      if (!Array.isArray(face) || face.length < 4) return;
+      const x = offsetX + Number(face[0]) * drawWidth;
+      const y = offsetY + Number(face[1]) * drawHeight;
+      const w = Number(face[2]) * drawWidth;
+      const h = Number(face[3]) * drawHeight;
+      if (!isFinite(x) || !isFinite(y) || w <= 0 || h <= 0) return;
+      ctx.strokeStyle = "#7fe3a3";
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(x, y, w, h);
+      ctx.setLineDash([]);
+    });
+
+    data.hands.forEach(function (hand) {
+      const points = Array.isArray(hand.points) ? hand.points : [];
+      if (points.length < 21) return;
+      const key = String(hand.id || hand.side || "hand");
+      let smooth = state.landmarkSmooth[key];
+      if (!smooth || smooth.length !== points.length) {
+        smooth = points.map(function (point) {
+          return [Number(point[0]) || 0, Number(point[1]) || 0];
+        });
+        state.landmarkSmooth[key] = smooth;
+      }
+      for (let index = 0; index < points.length; index += 1) {
+        const target = smooth[index];
+        target[0] += ((Number(points[index][0]) || 0) - target[0]) * 0.45;
+        target[1] += ((Number(points[index][1]) || 0) - target[1]) * 0.45;
+      }
+      const color = colors[hand.side] || "#7fe3a3";
+      const project = function (point) {
+        return [
+          offsetX + point[0] * drawWidth,
+          offsetY + point[1] * drawHeight,
+        ];
+      };
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2.4;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      HAND_CONNECTIONS.forEach(function (connection) {
+        const a = project(smooth[connection[0]]);
+        const b = project(smooth[connection[1]]);
+        ctx.moveTo(a[0], a[1]);
+        ctx.lineTo(b[0], b[1]);
+      });
+      ctx.stroke();
+      ctx.fillStyle = "#ffffff";
+      smooth.forEach(function (point) {
+        const projected = project(point);
+        ctx.beginPath();
+        ctx.arc(projected[0], projected[1], 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      const text = [
+        hand.side ? String(hand.side).toUpperCase() : "",
+        gestureLabel(hand.gesture),
+      ].filter(Boolean).join(" · ");
+      if (text) {
+        const wrist = project(smooth[0]);
+        ctx.font = "600 12px 'Segoe UI', system-ui, sans-serif";
+        ctx.fillStyle = color;
+        ctx.fillText(text, wrist[0] + 8, wrist[1] + 18);
+      }
+    });
   }
 
   async function applyCamera() {
@@ -2157,6 +2400,103 @@
     }
   }
 
+  async function loadScheduler() {
+    if (!els.schedulerList) return;
+    try {
+      const data = await Api.rpc("get_scheduler");
+      renderScheduler(data);
+    } catch (error) {
+      if (els.schedulerStatus) {
+        els.schedulerStatus.textContent =
+          "Планировщик недоступен: " + error.message;
+      }
+    }
+  }
+
+  function schedulerAction(action, job) {
+    if (!job || !job.id) return;
+    Api.rpc("scheduler_action", {
+      action: action,
+      id: job.id,
+      enabled: action === "toggle" ? !job.enabled : undefined,
+    })
+      .then(renderScheduler)
+      .catch(function (error) {
+        toast(error.message, "error");
+      });
+  }
+
+  function renderScheduler(data) {
+    if (!els.schedulerList) return;
+    const status = (data && data.status) || {};
+    const jobs = (data && data.jobs) || [];
+    if (els.schedulerStatus) {
+      els.schedulerStatus.textContent = status.running
+        ? "Заданий: " + jobs.length + ", активных: " +
+          String(status.enabled || 0) + "."
+        : "Планировщик не запущен.";
+    }
+    if (!jobs.length) {
+      els.schedulerList.innerHTML =
+        '<p class="camera-hint">Постоянных заданий пока нет.</p>';
+      return;
+    }
+    els.schedulerList.innerHTML = jobs.map(function (job) {
+      const schedule = job.kind === "daily"
+        ? "ежедневно " + (job.at || "?")
+        : "каждые " + Math.round(Number(job.every_seconds) || 0) + " с";
+      const target = job.workflow
+        ? "сценарий «" + job.workflow + "»"
+        : (job.steps || []).length + " шагов";
+      const state = job.enabled ? "вкл" : "выкл";
+      const last = job.last_status
+        ? " · последний: " + job.last_status
+        : "";
+      return '<div class="gesture-legend-row" data-job-id="' +
+        escapeHtml(job.id) + '"><b>' + escapeHtml(job.name || "?") +
+        "</b><span>" + escapeHtml(schedule + " · " + target +
+        " · " + state + last) +
+        "</span><span>" +
+        '<button class="mini-button" data-scheduler-run="' +
+        escapeHtml(job.id) + '">Запустить</button> ' +
+        '<button class="mini-button" data-scheduler-toggle="' +
+        escapeHtml(job.id) + '">' +
+        (job.enabled ? "Выключить" : "Включить") + "</button> " +
+        '<button class="mini-button" data-scheduler-remove="' +
+        escapeHtml(job.id) + '">Удалить</button></span></div>';
+    }).join("");
+    els.schedulerList.querySelectorAll("[data-scheduler-run]").forEach(
+      function (button) {
+        button.addEventListener("click", function () {
+          const job = jobs.find(function (item) {
+            return item.id === button.dataset.schedulerRun;
+          });
+          schedulerAction("run", job);
+        });
+      }
+    );
+    els.schedulerList.querySelectorAll("[data-scheduler-toggle]").forEach(
+      function (button) {
+        button.addEventListener("click", function () {
+          const job = jobs.find(function (item) {
+            return item.id === button.dataset.schedulerToggle;
+          });
+          schedulerAction("toggle", job);
+        });
+      }
+    );
+    els.schedulerList.querySelectorAll("[data-scheduler-remove]").forEach(
+      function (button) {
+        button.addEventListener("click", function () {
+          const job = jobs.find(function (item) {
+            return item.id === button.dataset.schedulerRemove;
+          });
+          schedulerAction("remove", job);
+        });
+      }
+    );
+  }
+
   async function saveSettings() {
     const payload = {
       autonomy: els.setAutonomy.value,
@@ -2319,7 +2659,10 @@
     if (page === "journal") renderJournal();
     if (page === "agent") renderAgent();
     if (page === "camera") renderCamera();
-    if (page === "settings") renderSettings();
+    if (page === "settings") {
+      renderSettings();
+      loadScheduler();
+    }
     if (page !== "camera") {
       state.cameraDrawerOpen = false;
       state.cameraLegendOpen = false;
@@ -2596,6 +2939,9 @@
     els.journalDoctor.addEventListener("click", runDoctor);
     els.journalClear.addEventListener("click", clearJournal);
     els.settingsSave.addEventListener("click", saveSettings);
+    if (els.schedulerRefresh) {
+      els.schedulerRefresh.addEventListener("click", loadScheduler);
+    }
     if (els.cameraToggle) {
       els.cameraToggle.addEventListener("click", toggleCamera);
       els.gestureToggle.addEventListener("click", toggleGestures);
@@ -2794,7 +3140,9 @@
     renderAgent();
     renderJournal();
     renderSettings();
+    loadScheduler();
     renderCamera();
+    window.requestAnimationFrame(drawCameraOverlay);
     Api.rpc("client_ready").catch(function () {});
     setTimeout(hideBootSplash, 2600);
     connect();

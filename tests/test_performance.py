@@ -71,8 +71,8 @@ def test_low_profile_clamps_camera(monkeypatch):
     performance.clamp_camera(settings)
 
     assert settings == {
-        "stream_fps": 12.0,
-        "analyze_fps": 8.0,
+        "stream_fps": 30.0,
+        "analyze_fps": 12.0,
         "jpeg_quality": 78,
         "sharpness": 0.25,
         "max_clients": 2,
@@ -89,13 +89,16 @@ def test_standard_profile_keeps_settings(monkeypatch):
     assert settings == {"stream_fps": 30, "num_hands": 2}
 
 
-def test_low_profile_clamps_gestures(monkeypatch):
+def test_low_profile_keeps_two_hands(monkeypatch):
     monkeypatch.setattr(performance, "detect_tier", lambda: "low")
-    settings = {"num_hands": 2}
+    settings = {"num_hands": 2, "detection_width": 640}
 
     performance.clamp_gestures(settings)
 
-    assert settings["num_hands"] == 1
+    # Вторая рука — базовая возможность, её нельзя отключать.
+    assert settings["num_hands"] == 2
+    # Экономим на разрешении анализа, а не на количестве рук.
+    assert settings["detection_width"] == 320
 
 
 def test_low_profile_workers_and_budgets(monkeypatch):

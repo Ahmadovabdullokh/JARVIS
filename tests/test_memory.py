@@ -29,6 +29,17 @@ class MemoryTests(unittest.TestCase):
         )
         self.assertEqual(len(self.memory.facts()), 1)
 
+    def test_search_matches_word_forms(self):
+        self.memory.remember("Любимую музыку слушаю вечером")
+        results = self.memory.search("любимая музыка")
+        self.assertTrue(results)
+        self.assertIn("Любимую", results[0])
+
+    def test_search_survives_typos(self):
+        self.memory.remember("Встреча с врачом в понедельник")
+        results = self.memory.search("встречя с врачём")
+        self.assertTrue(results)
+
     def test_facts_are_limited(self):
         for index in range(5):
             self.memory.remember(f"Факт {index}")

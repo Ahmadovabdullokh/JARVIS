@@ -23,6 +23,8 @@ MODULES = [
     "hardware",
     "memory_tools",
     "automation",
+    "scheduler_tools",
+    "recorder_tools",
     "ops",
 ]
 

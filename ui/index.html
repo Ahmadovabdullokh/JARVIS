@@ -87,6 +87,7 @@
     <div class="camera-backdrop-grid"></div>
     <div class="camera-backdrop-scan"></div>
     <div class="camera-backdrop-vignette"></div>
+    <canvas id="camera-overlay" aria-hidden="true"></canvas>
   </div>
   <div class="embers" aria-hidden="true">
     <span></span><span></span><span></span><span></span>
@@ -447,8 +448,8 @@
               <label class="field">
                 <span>Пресет</span>
                 <select id="camera-quality-select" class="select">
-                  <option value="performance">performance · 12 fps</option>
-                  <option value="balanced">balanced · 20 fps</option>
+                  <option value="performance">performance · 24 fps, лёгкий JPEG</option>
+                  <option value="balanced">balanced · 24 fps</option>
                   <option value="quality" selected>quality · 30 fps + резкость</option>
                 </select>
               </label>
@@ -551,6 +552,16 @@
               <label class="field"><span>max_iterations</span><input id="set-max-iterations" class="input" type="number"></label>
               <label class="field"><span>max_tokens</span><input id="set-max-tokens" class="input" type="number"></label>
               <label class="field"><span>tool_timeout_seconds</span><input id="set-tool-timeout" class="input" type="number"></label>
+            </div>
+
+            <div class="settings-card">
+              <h2>Планировщик</h2>
+              <p class="camera-hint" id="scheduler-status">Постоянные задания не загружены.</p>
+              <div class="camera-actions">
+                <button class="ghost-button" id="scheduler-refresh">Обновить</button>
+              </div>
+              <div class="gesture-legend" id="scheduler-list"></div>
+              <p class="camera-hint">Создавайте задания голосом: «каждый день в 9 запускай сценарий Утро».</p>
             </div>
 
             <div class="settings-card">

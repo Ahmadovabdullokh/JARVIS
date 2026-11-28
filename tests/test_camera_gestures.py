@@ -345,7 +345,13 @@ class GestureRestartTests(unittest.TestCase):
 
         def wait_running():
             deadline = time.time() + 3.0
-            while time.time() < deadline and not service.status()["running"]:
+            while (
+                time.time() < deadline
+                and (
+                    not service.status()["running"]
+                    or service._landmarker is None
+                )
+            ):
                 time.sleep(0.02)
 
         with patch.object(
@@ -404,6 +410,156 @@ class OverlayGatingTests(unittest.TestCase):
         )
 
         self.assertEqual(published, [b"jpeg"])
+
+
+class TwoHandGestureTests(unittest.TestCase):
+    def _shift(self, hand, dx):
+        return [_lm(point.x + dx, point.y) for point in hand]
+
+    def test_stop_with_two_still_open_palms(self):
+        hand = _open_hand()
+        left = self._shift(hand, -0.25)
+        right = self._shift(hand, 0.25)
+        now = time.monotonic()
+        history = [
+            (now - 0.4, 0.50),
+            (now - 0.3, 0.505),
+            (now - 0.2, 0.498),
+            (now - 0.1, 0.502),
+            (now, 0.50),
+        ]
+        label = gestures._two_hand_gesture(
+            [left, right],
+            None,
+            {
+                "zoom_ratio": 0.12,
+                "rotate_degrees": 18,
+                "stop_distance": 0.32,
+                "stop_still_ratio": 0.05,
+            },
+            history,
+        )
+        self.assertEqual(label, "stop")
+
+    def test_confirm_with_two_thumbs_up(self):
+        hand = _hand_with_fingers(1)
+        left = self._shift(hand, -0.25)
+        right = self._shift(hand, 0.25)
+        label = gestures._two_hand_gesture(
+            [left, right], None, {"zoom_ratio": 0.12, "rotate_degrees": 18}
+        )
+        self.assertEqual(label, "confirm")
+
+    def test_moving_open_palms_are_not_stop(self):
+        hand = _open_hand()
+        left = self._shift(hand, -0.25)
+        right = self._shift(hand, 0.25)
+        now = time.monotonic()
+        history = [
+            (now - 0.4, 0.30),
+            (now - 0.3, 0.36),
+            (now - 0.2, 0.42),
+            (now - 0.1, 0.48),
+            (now, 0.54),
+        ]
+        label = gestures._two_hand_gesture(
+            [left, right],
+            None,
+            {
+                "zoom_ratio": 0.12,
+                "rotate_degrees": 18,
+                "stop_distance": 0.32,
+                "stop_still_ratio": 0.05,
+            },
+            history,
+        )
+        self.assertNotEqual(label, "stop")
+
+
+class HandTrackingTests(unittest.TestCase):
+    def _service(self):
+        service = gestures.GestureService()
+        service._settings = gestures.load_gesture_settings()
+        return service
+
+    def test_tracks_follow_position_not_order(self):
+        service = self._service()
+        hand = _open_hand()
+        left = [_lm(point.x - 0.2, point.y) for point in hand]
+        right = [_lm(point.x + 0.2, point.y) for point in hand]
+        left_meta = [SimpleNamespace(category_name="Left", score=0.9)]
+        right_meta = [SimpleNamespace(category_name="Right", score=0.8)]
+
+        first = service._track_hands(
+            [left, right], [left_meta, right_meta], mirrored=True
+        )
+        self.assertEqual([item[0].side for item in first], ["Left", "Right"])
+        left_id = first[0][0].track_id
+        right_id = first[1][0].track_id
+
+        # Руки поменялись местами в списке — треки должны остаться
+        # привязанными к своим позициям.
+        second = service._track_hands(
+            [right, left], [right_meta, left_meta], mirrored=True
+        )
+        self.assertEqual(second[0][0].track_id, right_id)
+        self.assertEqual(second[1][0].track_id, left_id)
+
+    def test_handedness_is_swapped_for_rear_camera(self):
+        meta = [SimpleNamespace(category_name="Left", score=0.9)]
+        side, score = gestures.GestureService._handedness_for(
+            [meta], 0, mirrored=False
+        )
+        self.assertEqual(side, "Right")
+        self.assertAlmostEqual(score, 0.9)
+
+        side, _ = gestures.GestureService._handedness_for(
+            [meta], 0, mirrored=True
+        )
+        self.assertEqual(side, "Left")
+
+    def test_face_detector_handles_empty_frame(self):
+        service = self._service()
+        faces = service._detect_faces(
+            np.zeros((240, 320, 3), dtype=np.uint8)
+        )
+        self.assertEqual(faces, [])
+        self.assertTrue(service.status()["person_present"] is False)
+
+    def test_side_specific_profile_is_used(self):
+        service = self._service()
+        service._settings["profiles"]["custom"] = {
+            "fist": {"kind": "action", "action": "stop_speaking"}
+        }
+        service._settings["hand_profiles"] = {
+            "left": "custom",
+            "right": "",
+        }
+        left_actions = service._actions_for_side("Left")
+        right_actions = service._actions_for_side("Right")
+        self.assertIn("fist", left_actions)
+        self.assertIs(right_actions, service._active_actions())
+
+
+class CameraJpegQueueTests(unittest.TestCase):
+    def test_wait_for_jpeg_returns_new_frame_once(self):
+        service = CameraService()
+        service.publish_overlay(b"overlay-1")
+        seq, jpeg = service.wait_for_jpeg(0, timeout=0.2, overlay=True)
+        self.assertEqual(jpeg, b"overlay-1")
+        self.assertGreater(seq, 0)
+        seq2, jpeg2 = service.wait_for_jpeg(seq, timeout=0.05, overlay=True)
+        self.assertEqual(jpeg2, b"")
+        self.assertEqual(seq2, 0)
+
+    def test_latest_jpeg_can_ignore_overlay(self):
+        service = CameraService()
+        service.publish_overlay(b"overlay")
+        with service._jpeg_cond:
+            service._raw_jpeg = b"raw"
+            service._raw_jpeg_at = time.time()
+        self.assertEqual(service.latest_jpeg(), b"overlay")
+        self.assertEqual(service.latest_jpeg(prefer_overlay=False), b"raw")
 
 
 if __name__ == "__main__":

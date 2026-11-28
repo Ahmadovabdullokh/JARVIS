@@ -25,8 +25,11 @@ TIERS = ("low", "standard", "high")
 CACHE_TTL = 60.0
 
 _LOW_CAMERA_LIMITS = (
-    ("stream_fps", 12.0, float),
-    ("analyze_fps", 8.0, float),
+    # Сырой JPEG с телефона пересылается в MJPEG без перекодирования,
+    # поэтому искусственно душить stream_fps на слабом ПК не нужно:
+    # это только занижало превью. Ограничиваем анализ, а не поток.
+    ("stream_fps", 30.0, float),
+    ("analyze_fps", 12.0, float),
     ("jpeg_quality", 78, int),
     ("sharpness", 0.25, float),
     ("max_clients", 2, int),
@@ -145,14 +148,24 @@ def clamp_camera(settings):
 
 
 def clamp_gestures(settings):
-    """Ограничивает настройки жестов на low-профиле (in place)."""
+    """Ограничивает настройки жестов на low-профиле (in place).
+
+    Количество рук не урезается: две руки — базовая возможность, а
+    экономить CPU нужно разрешением анализа и частотой кадров, а не
+    отключением второй руки.
+    """
 
     if detect_tier() != "low":
         return settings
     try:
-        settings["num_hands"] = min(int(settings.get("num_hands") or 1), 1)
+        settings["num_hands"] = max(1, min(int(settings.get("num_hands") or 2), 2))
     except (TypeError, ValueError):
-        settings["num_hands"] = 1
+        settings["num_hands"] = 2
+    try:
+        width = int(settings.get("detection_width") or 320)
+    except (TypeError, ValueError):
+        width = 320
+    settings["detection_width"] = max(160, min(width, 320))
     return settings
 
 

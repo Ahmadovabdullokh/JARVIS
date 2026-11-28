@@ -32,6 +32,7 @@ from app.projects import (
     format_project_error,
     resolve_project_reference,
 )
+from app.scheduler import get_scheduler
 from app.sessions import SessionStore
 from app.status import set_status
 from app.tts import TTS
@@ -654,6 +655,15 @@ def initialize():
         on_stop=emergency_stop
     )
     log.info(f"[JARVIS] {hotkey_status}")
+
+    scheduler = get_scheduler().start(
+        pc_agent.registry,
+        notify=announce,
+    )
+    log.info(
+        "[JARVIS] Планировщик: %s заданий.",
+        scheduler.get("jobs", 0),
+    )
 
     log.info("[JARVIS] Все компоненты инициализированы.")
 
@@ -1392,6 +1402,10 @@ def run_assistant(
     finally:
         stop_listening.set()
         _TTS = None
+        try:
+            get_scheduler().stop()
+        except Exception:
+            pass
         try:
             from app import telegram_bot
 

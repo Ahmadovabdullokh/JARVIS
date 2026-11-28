@@ -67,6 +67,31 @@ def test_pairing_payload_is_available_locally(monkeypatch):
     assert UiBridge().get_pairing() == {"link": "jarvis://pair?url=x"}
 
 
+def test_scheduler_bridge_lists_and_removes_jobs(tmp_path, monkeypatch):
+    from app import scheduler as scheduler_module
+
+    scheduler = scheduler_module.Scheduler(tmp_path / "jobs.json")
+    job = scheduler.add("A", steps=[{"tool": "x"}], every_seconds=30)
+    monkeypatch.setattr(
+        scheduler_module, "get_scheduler", lambda: scheduler
+    )
+    bridge = UiBridge()
+
+    data = bridge.get_scheduler()
+    assert data["status"]["jobs"] == 1
+    assert data["jobs"][0]["name"] == "A"
+
+    data = bridge.scheduler_action(
+        {"action": "toggle", "id": job["id"], "enabled": False}
+    )
+    assert data["jobs"][0]["enabled"] is False
+
+    data = bridge.scheduler_action(
+        {"action": "remove", "id": job["id"]}
+    )
+    assert data["jobs"] == []
+
+
 def test_json_safe_handles_nested_values():
     value = {
         "text": "x" * 20,

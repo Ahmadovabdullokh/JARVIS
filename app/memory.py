@@ -39,6 +39,35 @@ def _score(terms, text):
     return score
 
 
+def _trigrams(text):
+    """Символьные триграммы для мягкого поиска без эмбеддингов.
+
+    Помогают находить факты при опечатках и смене формы слова
+    («встреча» → «встречу»), не требуя тяжёлых моделей.
+    """
+
+    cleaned = str(text or "").lower().replace("ё", "е")
+    cleaned = re.sub(r"[^\w]+", " ", cleaned)
+    grams = set()
+    for token in cleaned.split():
+        padded = f" {token} "
+        if len(padded) <= 3:
+            grams.add(padded)
+            continue
+        for index in range(len(padded) - 2):
+            grams.add(padded[index:index + 3])
+    return grams
+
+
+def _similarity(left, right):
+    if not left or not right:
+        return 0.0
+    overlap = len(left & right)
+    if not overlap:
+        return 0.0
+    return overlap / len(left | right)
+
+
 class Memory:
 
     def __init__(self, path=None, max_facts=50):
@@ -159,22 +188,25 @@ class Memory:
 
     def search(self, query, limit=10):
         terms = _terms(query)
-        if not terms:
+        if not terms and len(str(query or "").strip()) < 3:
             return []
         with self._lock:
             facts = list(self._data["facts"])
             profile = dict(self._data["profile"])
 
         scored = []
-        for key, value in profile.items():
-            text = f"{key}: {value}"
+        query_grams = _trigrams(query)
+
+        def add(text):
             score = _score(terms, text)
-            if score:
-                scored.append((score, text))
+            similarity = _similarity(query_grams, _trigrams(text))
+            if score or similarity >= 0.18:
+                scored.append((score + similarity * 6.0, text))
+
+        for key, value in profile.items():
+            add(f"{key}: {value}")
         for fact in facts:
-            score = _score(terms, fact)
-            if score:
-                scored.append((score, fact))
+            add(fact)
 
         scored.sort(key=lambda item: item[0], reverse=True)
         return [
