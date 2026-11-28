@@ -859,7 +859,8 @@ class UiBridge:
             raise ValueError("Не указан профиль жестов.")
         gesture = get_gesture_service()
         gesture.set_profile(name)
-        pointer_enabled = name == "pointer"
+        # В едином профиле Marvel указатель — часть управления рукой.
+        pointer_enabled = name in {"pointer", "marvel"}
         if pointer_enabled:
             gesture.set_pointer(True)
         config = config_module.read_config_file()
@@ -885,7 +886,7 @@ class UiBridge:
         pointer = pointer if isinstance(pointer, dict) else {}
         pointer["enabled"] = enabled
         section["pointer"] = pointer
-        if enabled:
+        if enabled and section.get("profile") != "marvel":
             section["profile"] = "pointer"
         config["gestures"] = section
         config_module.save_config(config)

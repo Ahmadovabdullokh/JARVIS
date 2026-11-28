@@ -29,7 +29,7 @@ _LOW_CAMERA_LIMITS = (
     # поэтому искусственно душить stream_fps на слабом ПК не нужно:
     # это только занижало превью. Ограничиваем анализ, а не поток.
     ("stream_fps", 30.0, float),
-    ("analyze_fps", 12.0, float),
+    ("analyze_fps", 18.0, float),
     ("jpeg_quality", 78, int),
     ("sharpness", 0.25, float),
     ("max_clients", 2, int),
@@ -214,7 +214,9 @@ def mic_interval(default=0.3):
 def overlay_fps(default=12):
     """Частота перерисовки landmarks для MJPEG-превью."""
 
-    return 6 if is_low() else default
+    # На low-профиле 12 кадров/с уже дают плавный скелет: 6 заметно
+    # «дёргались», а одно кодирование JPEG на кадр для двух ядер дёшево.
+    return 12 if is_low() else default
 
 
 def poll_interval_ms(default=150):

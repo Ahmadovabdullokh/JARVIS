@@ -347,6 +347,44 @@
   font-size: 8px;
 }
 
+.gesture-legend-row.is-off {
+  border-left-color: rgba(255, 255, 255, 0.08);
+  opacity: 0.45;
+}
+
+.gesture-unified {
+  display: grid;
+  gap: 2px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: linear-gradient(
+    120deg,
+    rgba(255, 201, 77, 0.12),
+    rgba(80, 210, 255, 0.08)
+  );
+  border: 1px solid rgba(255, 201, 77, 0.28);
+  border-radius: 8px;
+}
+
+.gesture-unified span {
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 8px;
+  letter-spacing: 0.18em;
+}
+
+.gesture-unified b {
+  color: var(--gold);
+  font-family: var(--font-display);
+  font-size: 14px;
+  letter-spacing: 0.22em;
+}
+
+.gesture-unified small {
+  color: var(--muted);
+  font-size: 9px;
+}
+
 @media (max-width: 1100px) {
   .camera-layout {
     grid-template-columns: 1fr;
@@ -520,6 +558,119 @@ body.camera-bg .command-toolbar .select {
   border: 1px solid rgba(255, 59, 47, 0.16);
   border-radius: 10px;
   backdrop-filter: blur(16px);
+}
+
+.gesture-banner {
+  position: absolute;
+  top: 92px;
+  left: 50%;
+  display: grid;
+  width: min(320px, 72%);
+  padding: 10px 16px;
+  text-align: center;
+  transform: translateX(-50%);
+  background: linear-gradient(
+    180deg,
+    rgba(4, 7, 10, 0.86),
+    rgba(4, 7, 10, 0.45)
+  );
+  border: 1px solid rgba(255, 201, 77, 0.42);
+  border-radius: 8px;
+  box-shadow: 0 0 26px rgba(255, 201, 77, 0.18);
+  backdrop-filter: blur(12px);
+  pointer-events: none;
+}
+
+.gesture-banner span {
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 8px;
+  letter-spacing: 0.28em;
+}
+
+.gesture-banner b {
+  color: var(--gold);
+  font-family: var(--font-display);
+  font-size: 15px;
+  letter-spacing: 0.18em;
+}
+
+.gesture-banner small {
+  color: var(--text);
+  font-size: 10px;
+}
+
+.gesture-banner.is-live {
+  animation: gesture-banner-in 1.5s ease-out both;
+}
+
+@keyframes gesture-banner-in {
+  0% {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-8px) scale(0.96);
+  }
+  12% {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+  78% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.gesture-grab {
+  position: absolute;
+  top: 50%;
+  right: 16px;
+  display: grid;
+  min-width: 150px;
+  padding: 8px 14px;
+  transform: translateY(-50%);
+  background: rgba(4, 7, 10, 0.72);
+  border: 1px solid rgba(255, 209, 102, 0.62);
+  border-radius: 8px;
+  box-shadow:
+    0 0 22px rgba(255, 209, 102, 0.3),
+    inset 0 0 18px rgba(255, 209, 102, 0.08);
+  backdrop-filter: blur(12px);
+  pointer-events: none;
+}
+
+.gesture-grab span {
+  color: var(--gold);
+  font-family: var(--mono);
+  font-size: 8px;
+  letter-spacing: 0.24em;
+}
+
+.gesture-grab b {
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gesture-grab.is-live {
+  animation: gesture-grab-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes gesture-grab-pulse {
+  0%, 100% {
+    box-shadow:
+      0 0 18px rgba(255, 209, 102, 0.24),
+      inset 0 0 14px rgba(255, 209, 102, 0.06);
+  }
+  50% {
+    box-shadow:
+      0 0 32px rgba(255, 209, 102, 0.5),
+      inset 0 0 22px rgba(255, 209, 102, 0.14);
+  }
 }
 
 .camera-hud-brand {
@@ -872,7 +1023,9 @@ body.camera-immersive .titlebar {
   .camera-backdrop,
   .camera-drawer,
   .camera-legend-panel,
-  .camera-rec {
+  .camera-rec,
+  .gesture-banner.is-live,
+  .gesture-grab.is-live {
     transition: none;
     animation: none;
   }
@@ -881,7 +1034,9 @@ body.camera-immersive .titlebar {
 .camera-placeholder[hidden],
 .camera-backdrop[hidden],
 #camera-stream[hidden],
-.camera-hud[hidden] {
+.camera-hud[hidden],
+.gesture-banner[hidden],
+.gesture-grab[hidden] {
   display: none !important;
 }
 

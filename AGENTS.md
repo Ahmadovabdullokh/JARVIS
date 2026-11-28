@@ -165,13 +165,23 @@ WinForms, из-за чего импорт модуля падал. Патч об
   В селекторе источника есть «Камера телефона (JARVIS)»: поля URL/индекса
   блокируются, бейдж показывает WAIT, пока `phone_state != live`.
 - Жесты: `app/gestures.py` — MediaPipe Tasks HandLandmarker
-  (`models/hand_landmarker.task`), `detection_width=256`,
+  (`models/hand_landmarker.task`), `detection_width=320`,
   `num_hands=2`, стабильность/cooldown, статические/динамические/
-  двуручные жесты, профили `media`/`jarvis`/`pointer`/`windows`/
-  `presentation`. Pointer — opt-in, EMA + optical flow + drag/click;
-  аварийный выход кулаком/ладонью. Действия идут через
-  `app.main.announce/submit_chat_message/stop_speaking` и pyautogui.
-  Настройки — `camera`/`gestures` в `config/config.json`.
+  двуручные жесты. Активный профиль — единый `marvel`: у всех 31
+  жеста есть действие, указательный палец ведёт курсор (EMA +
+  optical flow), щипок захватывает окно под рукой (`_grab_begin`/
+  `_grab_move`/`_grab_release` через Win32), свайпы/зум/повороты
+  управляют окном и виртуальными столами. От «фантомных» рук
+  защищают `min_detection_confidence=0.7`, `min_tracking_confidence=0.7`,
+  `MIN_HAND_SIZE`/`MIN_HAND_SCORE` и «взвод» указателя
+  `pointer.arm_ms=200` (курсор и щипок срабатывают только после
+  устойчивой позы). Старые профили
+  `media`/`jarvis`/`pointer`/`windows`/`presentation` остаются для
+  `hand_profiles`, но при загрузке мигрируют в `marvel`. HUD получает
+  `gesture_grab` и подписи действий (`action_label`), рисует
+  светящийся скелет, шлейф ладони и вспышки у краёв. Действия идут
+  через `app.main.announce/submit_chat_message/stop_speaking` и
+  pyautogui. Настройки — `camera`/`gestures` в `config/config.json`.
 - MediaPipe ставится без зависимостей:
   `pip install --no-deps mediapipe==1.2.3` +
   `pip install absl-py~=2.3 flatbuffers~=25.9`, чтобы не менять версии
@@ -241,8 +251,9 @@ WinForms, из-за чего импорт модуля падал. Патч об
   автопрофиль. Значения применяются как clamps при чтении настроек и
   не перезаписывают config.json.
 - Low-профиль: камера 12 fps / JPEG 78 / sharpness 0.25 / 2 клиента,
-  одна рука для жестов, overlay 6 fps, 3 потока инструментов, 2 потока
-  задач, 40 схем на запрос, без category planning, polling 250 мс,
+  жесты 18 fps / detection_width 320, overlay 12 fps, 3 потока
+  инструментов, 2 потока задач, 40 схем на запрос, без category
+  planning, polling 250 мс,
   micro-meter 500 мс, лёгкий UI по умолчанию. `camera.ingest_fps`
   профиль не урезает: сырой JPEG с телефона не декодируется и
   остаётся на 30 fps.

@@ -404,6 +404,15 @@
               </div>
               <button class="hud-button" id="camera-legend-toggle">ЛЕГЕНДА</button>
             </div>
+            <div class="gesture-banner" id="gesture-banner" hidden>
+              <span>GESTURE</span>
+              <b id="gesture-banner-name">—</b>
+              <small id="gesture-banner-action">—</small>
+            </div>
+            <div class="gesture-grab" id="gesture-grab" hidden>
+              <span>ЗАХВАТ</span>
+              <b id="gesture-grab-title">—</b>
+            </div>
           </div>
 
           <aside class="camera-drawer" id="camera-drawer">
@@ -471,17 +480,11 @@
               <div class="camera-actions">
                 <button class="ghost-button" id="gesture-toggle">Жесты OFF</button>
               </div>
-              <label class="field">
-                <span>Профиль управления</span>
-                <select id="gesture-profile-select" class="select">
-                  <option value="media">Медиа</option>
-                  <option value="jarvis">JARVIS</option>
-                  <option value="pointer">Курсор</option>
-                  <option value="windows">Окна и браузер</option>
-                  <option value="presentation">Презентация</option>
-                </select>
-              </label>
-              <label class="check-line"><input type="checkbox" id="gesture-pointer"> Управление курсором (opt-in)</label>
+              <div class="gesture-unified">
+                <span>ЕДИНЫЙ ПРОФИЛЬ</span>
+                <b>MARVEL</b>
+                <small>курсор, захват окон и все жесты — одной рукой</small>
+              </div>
               <div class="camera-status-grid">
                 <div><span>Состояние</span><b id="gesture-state-detail">OFF</b></div>
                 <div><span>Рука</span><b id="gesture-hand">—</b></div>

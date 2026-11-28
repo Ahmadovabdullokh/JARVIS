@@ -46,7 +46,7 @@ DEFAULT_SETTINGS = {
     "fps": 30,
     "stream_fps": 30,
     "ingest_fps": 30,
-    "analyze_fps": 12,
+    "analyze_fps": 18,
     "jpeg_quality": 88,
     "mirror": True,
     "reconnect_delay": 2.0,
@@ -214,7 +214,7 @@ def _normalize_settings(settings):
         settings.get("ingest_fps"), 30.0, 1.0, 60.0
     )
     settings["analyze_fps"] = _as_float(
-        settings.get("analyze_fps"), 12.0, 1.0, 60.0
+        settings.get("analyze_fps"), 18.0, 1.0, 60.0
     )
     settings["jpeg_quality"] = _as_int(
         settings.get("jpeg_quality"), 88, 30, 95
@@ -1107,7 +1107,7 @@ class CameraService:
             "requested_fps": settings.get("fps", 30),
             "stream_fps": settings.get("stream_fps", 30),
             "ingest_fps": settings.get("ingest_fps", 30),
-            "analyze_fps": settings.get("analyze_fps", 12),
+            "analyze_fps": settings.get("analyze_fps", 18),
             "jpeg_quality": settings.get("jpeg_quality", 88),
             "backend": self._actual_backend
             or settings.get("backend", "auto"),

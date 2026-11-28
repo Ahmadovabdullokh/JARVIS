@@ -157,6 +157,35 @@ class GestureClassifierTests(unittest.TestCase):
             },
         )
 
+    def test_pinch_recognized_at_realistic_distance(self):
+        # На реальной камере подушечки не соприкасаются идеально:
+        # расстояние ~0.05 при ладони ~0.29 даёт ratio ≈ 0.18.
+        hand = _hand_with_fingers(1, 2)
+        hand[4] = _lm(0.46, 0.51)
+        label, _, ratio = gestures._gesture_from_landmarks(hand, None)
+        self.assertEqual(label, "pinch")
+        self.assertLess(ratio, gestures.PINCH_TOUCH)
+
+    def test_fist_with_thumb_over_fingers_is_not_pinch(self):
+        # Кулак: большой палец лежит поверх указательного, кончики близко,
+        # но указательный прижат к ладони — это не щипок.
+        hand = _hand_with_fingers()
+        hand[4] = _lm(0.47, 0.71)
+        label, _, ratio = gestures._gesture_from_landmarks(hand, None)
+        self.assertEqual(label, "fist")
+        self.assertLess(ratio, gestures.PINCH_TOUCH)
+        self.assertLess(
+            gestures._index_reach(hand), gestures.PINCH_MIN_REACH
+        )
+
+    def test_pinch_ratio_respects_frame_aspect(self):
+        hand = _hand_with_fingers(2)
+        hand[4] = _lm(0.42, 0.46)
+        square = gestures._pinch_ratio(hand, 1.0)
+        wide = gestures._pinch_ratio(hand, 16 / 9)
+        # Горизонтальное расстояние на широком кадре весит больше.
+        self.assertGreater(wide, square)
+
     def test_extra_static_gestures(self):
         label, _, _ = gestures._gesture_from_landmarks(
             _hand_with_fingers(1, 2), None
@@ -209,11 +238,367 @@ class GestureClassifierTests(unittest.TestCase):
             "pointer",
             "windows",
             "presentation",
+            "marvel",
         ):
             self.assertIn(name, gestures.DEFAULT_PROFILES)
         self.assertEqual(
             gestures.DEFAULT_PROFILES["pointer"]["point"]["kind"],
             "pointer",
+        )
+        self.assertEqual(gestures.DEFAULT_SETTINGS["profile"], "marvel")
+
+    def test_marvel_covers_every_gesture(self):
+        self.assertEqual(
+            set(gestures.MARVEL_ACTIONS), set(gestures.GESTURE_LABELS)
+        )
+        for name, action in gestures.MARVEL_ACTIONS.items():
+            with self.subTest(gesture=name):
+                self.assertIsInstance(action, dict)
+                self.assertNotEqual(action.get("kind"), "none")
+                self.assertIn(
+                    action.get("kind"),
+                    {"action", "pointer", "window", "macro"},
+                )
+
+    def test_marvel_actions_have_labels(self):
+        self.assertEqual(
+            gestures._action_label(gestures.MARVEL_ACTIONS["swipe_left"]),
+            "окно влево",
+        )
+        self.assertEqual(
+            gestures._action_label(gestures.MARVEL_ACTIONS["pinch"]),
+            "захват / клик",
+        )
+        self.assertEqual(
+            gestures._action_label(gestures.MARVEL_ACTIONS["stop"]),
+            "комбо",
+        )
+        self.assertEqual(
+            gestures._action_name(gestures.MARVEL_ACTIONS["rotate_cw"]),
+            "desktop_right",
+        )
+        self.assertEqual(
+            gestures._action_name(gestures.MARVEL_ACTIONS["rotate_ccw"]),
+            "desktop_left",
+        )
+
+    def test_profile_migrates_to_marvel(self):
+        config = {"gestures": {"profile": "windows"}}
+        with patch.object(
+            gestures.config_module,
+            "read_config_file",
+            return_value=config,
+        ):
+            settings = gestures.load_gesture_settings()
+        self.assertEqual(settings["profile"], "marvel")
+        self.assertIs(settings["actions"], settings["profiles"]["marvel"])
+        self.assertTrue(settings["pointer"]["grab_windows"])
+        self.assertTrue(settings["pointer"]["enabled"])
+
+    def test_unknown_profile_falls_back_to_marvel(self):
+        config = {"gestures": {"profile": "nope"}}
+        with patch.object(
+            gestures.config_module,
+            "read_config_file",
+            return_value=config,
+        ):
+            settings = gestures.load_gesture_settings()
+        self.assertEqual(settings["profile"], "marvel")
+
+
+class PointerGatingTests(unittest.TestCase):
+    def test_marvel_pointer_follows_enabled_flag(self):
+        service = gestures.GestureService()
+        service._settings = {
+            "profile": "marvel",
+            "pointer": {"enabled": True},
+        }
+        self.assertTrue(service._pointer_allowed())
+        service._settings["pointer"]["enabled"] = False
+        self.assertFalse(service._pointer_allowed())
+
+        service._settings["profile"] = "media"
+        service._settings["pointer"]["enabled"] = True
+        self.assertFalse(service._pointer_allowed())
+
+
+class PointerMotionTests(unittest.TestCase):
+    def _service(self, **pointer):
+        service = gestures.GestureService()
+        settings = {
+            "enabled": True,
+            "smoothing": 0.55,
+            "dead_zone": 0.004,
+            "sensitivity": 1.5,
+            "click_cooldown_ms": 350,
+            "arm_ms": 0,
+            "scroll_speed": 3,
+            "optical_flow": False,
+            "grab_windows": False,
+        }
+        settings.update(pointer)
+        service._settings = {
+            "profile": "marvel",
+            "pointer": settings,
+            "speak_actions": False,
+        }
+        return service
+
+    def test_pointer_uses_sensitivity_and_catches_up_fast(self):
+        service = self._service()
+        hand = _hand_with_fingers(2)
+        hand[8] = _lm(0.70, 0.50)
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        with (
+            patch("pyautogui.size", return_value=(1920, 1080)),
+            patch("pyautogui.moveTo") as move_to,
+            patch("pyautogui.click"),
+            patch("pyautogui.mouseDown"),
+            patch("pyautogui.mouseUp"),
+        ):
+            action = service._pointer_update(hand, "point", frame, 1.0)
+        self.assertEqual(action, "move")
+        # 0.5 + (0.7 - 0.5) * 1.5 = 0.8; быстрое движение догоняется
+        # почти сразу (alpha 0.92), а не за десяток кадров.
+        self.assertGreater(service._pointer_x, 0.77)
+        self.assertLessEqual(service._pointer_x, 0.80)
+        self.assertTrue(move_to.called)
+
+    def test_pinch_hysteresis_keeps_grab_between_frames(self):
+        service = self._service()
+        hand = _hand_with_fingers(2)
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        service._grab_begin = lambda x, y: False
+        with (
+            patch("pyautogui.size", return_value=(1920, 1080)),
+            patch("pyautogui.moveTo"),
+            patch("pyautogui.click"),
+            patch("pyautogui.mouseDown"),
+            patch("pyautogui.mouseUp"),
+        ):
+            service._pointer_update(hand, "point", frame, 0.20)
+            self.assertTrue(service._pointer_pinched)
+            # 0.30 выше порога старта, но ниже порога отпускания.
+            service._pointer_update(hand, "point", frame, 0.30)
+            self.assertTrue(service._pointer_pinched)
+            service._pointer_update(hand, "point", frame, 0.50)
+            self.assertFalse(service._pointer_pinched)
+
+    def test_collapsed_index_in_fist_does_not_start_pinch(self):
+        service = self._service()
+        hand = _hand_with_fingers()
+        hand[4] = _lm(0.47, 0.71)
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        with (
+            patch("pyautogui.size", return_value=(1920, 1080)),
+            patch("pyautogui.moveTo"),
+            patch("pyautogui.click"),
+            patch("pyautogui.mouseDown"),
+            patch("pyautogui.mouseUp"),
+        ):
+            action = service._pointer_update(hand, "fist", frame, 0.05)
+        self.assertEqual(action, "pause")
+        self.assertFalse(service._pointer_pinched)
+
+    def test_pointer_waits_for_stable_point(self):
+        service = self._service(arm_ms=250)
+        hand = _hand_with_fingers(2)
+        hand[8] = _lm(0.70, 0.50)
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        with (
+            patch("pyautogui.size", return_value=(1920, 1080)),
+            patch("pyautogui.moveTo") as move_to,
+            patch("pyautogui.click"),
+            patch("pyautogui.mouseDown"),
+            patch("pyautogui.mouseUp"),
+        ):
+            first = service._pointer_update(hand, "point", frame, 1.0)
+            self.assertEqual(first, "")
+            self.assertFalse(move_to.called)
+            # Имитируем удержание указания дольше arm_ms.
+            service._pointer_arm_since = time.monotonic() - 0.3
+            second = service._pointer_update(hand, "point", frame, 1.0)
+            self.assertEqual(second, "move")
+            self.assertTrue(move_to.called)
+
+    def test_transient_pinch_does_not_grab_until_armed(self):
+        service = self._service(arm_ms=250)
+        service._grab_begin = lambda x, y: False
+        hand = _hand_with_fingers(2)
+        hand[8] = _lm(0.70, 0.50)
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        with (
+            patch("pyautogui.size", return_value=(1920, 1080)),
+            patch("pyautogui.moveTo"),
+            patch("pyautogui.click"),
+            patch("pyautogui.mouseDown"),
+            patch("pyautogui.mouseUp"),
+        ):
+            first = service._pointer_update(hand, "point", frame, 0.0)
+            self.assertEqual(first, "")
+            self.assertFalse(service._pointer_pinched)
+            # Тот же щипок, но удержанный дольше arm_ms, срабатывает.
+            service._pointer_pinch_since = time.monotonic() - 0.3
+            second = service._pointer_update(hand, "point", frame, 0.0)
+            self.assertEqual(second, "pinch")
+            self.assertTrue(service._pointer_pinched)
+
+    def test_peace_still_scrolls(self):
+        service = self._service(arm_ms=0)
+        hand = _hand_with_fingers(2, 3)
+        hand[8] = _lm(0.50, 0.40)
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        with (
+            patch("pyautogui.size", return_value=(1920, 1080)),
+            patch("pyautogui.moveTo"),
+            patch("pyautogui.scroll") as scroll,
+            patch("pyautogui.click"),
+            patch("pyautogui.mouseDown"),
+            patch("pyautogui.mouseUp"),
+        ):
+            first = service._pointer_update(hand, "peace", frame, 1.0)
+            self.assertEqual(first, "scroll")
+            hand[8] = _lm(0.50, 0.50)
+            second = service._pointer_update(hand, "peace", frame, 1.0)
+            self.assertEqual(second, "scroll")
+            self.assertTrue(scroll.called)
+
+    def test_tiny_or_unconfident_hand_is_not_usable(self):
+        hand = _open_hand()
+        self.assertTrue(gestures._hand_is_usable(hand, 0.9))
+        tiny = [
+            _lm(
+                0.5 + (float(point.x) - 0.5) * 0.1,
+                0.5 + (float(point.y) - 0.5) * 0.1,
+            )
+            for point in hand
+        ]
+        self.assertFalse(gestures._hand_is_usable(tiny, 0.9))
+        self.assertFalse(gestures._hand_is_usable(hand, 0.1))
+
+
+class WindowGrabTests(unittest.TestCase):
+    class FakeGui:
+        def __init__(self):
+            self.moves = []
+            self.handle = 222
+
+        def WindowFromPoint(self, point):
+            return self.handle
+
+        def GetAncestor(self, handle, flag):
+            return handle
+
+        def IsWindowVisible(self, handle):
+            return True
+
+        def IsIconic(self, handle):
+            return False
+
+        def GetClassName(self, handle):
+            return "Chrome_WidgetWin_1"
+
+        def GetWindowText(self, handle):
+            return "Browser"
+
+        def GetWindowRect(self, handle):
+            return (100, 100, 900, 700)
+
+        def IsWindow(self, handle):
+            return handle == self.handle
+
+        def SetWindowPos(self, handle, insert, x, y, width, height, flags):
+            self.moves.append((x, y, width, height, flags))
+
+    def test_pinch_grabs_moves_and_releases_window(self):
+        gui = self.FakeGui()
+        con = SimpleNamespace(GA_ROOT=2, HWND_TOP=0, SWP_NOSIZE=1,
+                              SWP_NOACTIVATE=16)
+        service = gestures.GestureService()
+        service._settings = {
+            "profile": "marvel",
+            "pointer": {
+                "enabled": True,
+                "grab_windows": True,
+                "smoothing": 0.35,
+                "dead_zone": 0.012,
+                "click_cooldown_ms": 350,
+                "arm_ms": 0,
+                "scroll_speed": 3,
+                "optical_flow": False,
+            },
+            "speak_actions": False,
+        }
+        events = []
+
+        def record_grab(state, title=""):
+            events.append(
+                (state, title or service._grab_info.get("title", ""))
+            )
+
+        service._publish_grab = record_grab
+        hand = _hand_with_fingers(2)
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+
+        with (
+            patch.object(
+                gestures,
+                "_win32_window",
+                return_value=(gui, con, SimpleNamespace()),
+            ),
+            patch("pyautogui.size", return_value=(1920, 1080)),
+            patch("pyautogui.moveTo"),
+            patch("pyautogui.scroll"),
+            patch("pyautogui.click"),
+            patch("pyautogui.mouseDown"),
+            patch("pyautogui.mouseUp"),
+        ):
+            first = service._pointer_update(hand, "point", frame, 0.0)
+            self.assertEqual(first, "grab")
+            self.assertEqual(service._grab_hwnd, 222)
+            self.assertEqual(events[0][0], "start")
+            self.assertEqual(events[0][1], "Browser")
+
+            hand[8] = _lm(0.62, 0.52)
+            second = service._pointer_update(hand, "point", frame, 0.0)
+            self.assertEqual(second, "grab")
+            self.assertTrue(gui.moves)
+            self.assertEqual(gui.moves[-1][2:4], (0, 0))
+
+            third = service._pointer_update(hand, "point", frame, 0.5)
+            self.assertEqual(third, "grab_end")
+            self.assertEqual(service._grab_hwnd, 0)
+            self.assertEqual(events[-1][0], "end")
+            self.assertEqual(events[-1][1], "Browser")
+
+
+class WindowGeometryTests(unittest.TestCase):
+    WORK = (0, 0, 1920, 1080)
+
+    def test_snap_bounds(self):
+        left = gestures._snap_bounds(self.WORK, "left")
+        right = gestures._snap_bounds(self.WORK, "right")
+        top = gestures._snap_bounds(self.WORK, "top")
+        bottom = gestures._snap_bounds(self.WORK, "bottom")
+        self.assertEqual(left, (0, 0, 960, 1080))
+        self.assertEqual(right, (960, 0, 960, 1080))
+        self.assertEqual(top, (0, 0, 1920, 540))
+        self.assertEqual(bottom, (0, 540, 1920, 540))
+        self.assertEqual(
+            gestures._snap_bounds(self.WORK, "unknown"),
+            (0, 0, 1920, 1080),
+        )
+
+    def test_resize_bounds_keeps_center(self):
+        self.assertEqual(
+            gestures._resize_bounds((100, 100, 500, 400), 0.12),
+            (76, 82, 448, 336),
+        )
+
+    def test_resize_bounds_respects_minimum(self):
+        self.assertEqual(
+            gestures._resize_bounds((0, 0, 100, 100), -0.5),
+            (-110, -70, 320, 240),
         )
 
 

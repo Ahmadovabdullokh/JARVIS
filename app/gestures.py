@@ -49,22 +49,36 @@ def _stub_matplotlib():
 DEFAULT_SETTINGS = {
     "enabled": False,
     "num_hands": 1,
-    "min_detection_confidence": 0.6,
-    "min_tracking_confidence": 0.5,
-    "stability_frames": 3,
-    "cooldown_ms": 900,
+    # Порог ниже 0.7 на слабой камере ловит «фантомные» руки: трекер
+    # цепляется за фон и продолжает двигать курсор без реальной руки.
+    "min_detection_confidence": 0.7,
+    "min_tracking_confidence": 0.7,
+    "stability_frames": 2,
+    "cooldown_ms": 650,
     "speak_actions": True,
     "mirror": True,
-    "profile": "media",
-    "detection_width": 256,
+    "profile": "marvel",
+    "detection_width": 320,
     "face_detection": True,
     "pointer": {
-        "enabled": False,
-        "smoothing": 0.35,
-        "dead_zone": 0.012,
+        # В Marvel рука — это курсор, поэтому указатель включён вместе
+        # с профилем. Выключить можно в конфиге или через set_pointer.
+        "enabled": True,
+        "smoothing": 0.55,
+        "dead_zone": 0.008,
+        # Размах руки по кадру умножается на sensitivity: 1.15 позволяет
+        # достать до краёв экрана, не выходя рукой из кадра.
+        "sensitivity": 1.15,
         "click_cooldown_ms": 350,
         "scroll_speed": 3,
         "optical_flow": True,
+        # Сколько миллисекунд рука должна устойчиво показывать
+        # указание или щипок, прежде чем управлять курсором. Защищает
+        # от случайных поз (печать на клавиатуре, рука у камеры).
+        "arm_ms": 200,
+        # Захват окна рукой: щипок над окном берёт его и двигает
+        # вместе с курсором. Работает в едином профиле Marvel.
+        "grab_windows": True,
     },
     "dynamic": {
         "swipe_distance": 0.17,
@@ -169,6 +183,7 @@ DEFAULT_ACTIONS = {
 }
 
 PROFILE_LABELS = {
+    "marvel": "Marvel (единый)",
     "media": "Медиа",
     "jarvis": "JARVIS",
     "pointer": "Курсор",
@@ -188,6 +203,255 @@ _SAFE_VOLUME_DOWN = {
     "key": "volumedown",
     "say": "Громкость ниже.",
 }
+
+# Человекочитаемые подписи действий для легенды в HUD.
+ACTION_LABELS = {
+    "release": "отпустить",
+    "stop_speaking": "стоп",
+    "scroll": "прокрутка",
+    "move": "курсор",
+    "click": "захват / клик",
+    "enter": "Enter",
+    "snap_left": "окно влево",
+    "snap_right": "окно вправо",
+    "snap_top": "окно вверх",
+    "snap_bottom": "окно вниз",
+    "maximize": "развернуть",
+    "minimize": "свернуть",
+    "restore": "вернуть",
+    "screenshot": "скриншот",
+    "camera_snapshot": "снимок камеры",
+    "set_mode": "сменить режим",
+    "nexttrack": "следующий трек",
+    "prevtrack": "предыдущий трек",
+    "hotkey": "горячие клавиши",
+    "key": "клавиша",
+    "toggle_mic": "микрофон",
+    "ensure_mic_on": "слушать",
+    "playpause": "пауза / плей",
+    "volumeup": "громче",
+    "volumedown": "тише",
+    "resize": "размер окна",
+    "desktop": "рабочий стол",
+    "cycle": "переключить окно",
+    "grab": "захват окна",
+    "macro": "комбо",
+    "window": "окно",
+    "command": "команда",
+    "none": "—",
+}
+
+
+def _pointer_action(mode):
+    return {"kind": "pointer", "mode": mode}
+
+
+def _window_action(op, **extra):
+    payload = {"kind": "window", "action": op}
+    payload.update(extra)
+    return payload
+
+
+# Единый профиль «Marvel»: у каждого распознаваемого жеста есть
+# действие. Указательные жесты работают как курсор, щипок захватывает
+# окно под рукой, свайпы управляют активным окном.
+MARVEL_ACTIONS = {
+    "open_palm": _pointer_action("release"),
+    "fist": {
+        "kind": "action",
+        "action": "stop_speaking",
+        "say": "Стоп.",
+    },
+    "peace": _pointer_action("scroll"),
+    "thumbs_up": _SAFE_VOLUME_UP,
+    "thumbs_down": _SAFE_VOLUME_DOWN,
+    "swipe_left": _window_action("snap_left", say="Окно влево."),
+    "swipe_right": _window_action("snap_right", say="Окно вправо."),
+    "swipe_up": _window_action("maximize", say="Окно на весь экран."),
+    "swipe_down": _window_action("minimize", say="Окно свёрнуто."),
+    "ok": {
+        "kind": "action",
+        "action": "key",
+        "key": "enter",
+        "say": "Подтверждено.",
+    },
+    "point": _pointer_action("move"),
+    "pinch": _pointer_action("click"),
+    "frame": {
+        "kind": "action",
+        "action": "screenshot",
+        "say": "Снимок сохранён.",
+    },
+    "fingers_3": {
+        "kind": "action",
+        "action": "set_mode",
+        "mode": "chat",
+        "say": "Режим чата.",
+    },
+    "fingers_4": {
+        "kind": "action",
+        "action": "set_mode",
+        "mode": "tasks",
+        "say": "Режим задач.",
+    },
+    "fingers_5": {
+        "kind": "action",
+        "action": "set_mode",
+        "mode": "code",
+        "say": "Режим кода.",
+    },
+    "rock": {
+        "kind": "action",
+        "action": "key",
+        "key": "nexttrack",
+        "say": "Следующий трек.",
+    },
+    "shaka": {
+        "kind": "action",
+        "action": "camera_snapshot",
+        "say": "Снимок камеры.",
+    },
+    "l_shape": {
+        "kind": "action",
+        "action": "hotkey",
+        "keys": ["win", "tab"],
+        "say": "Обзор окон.",
+    },
+    "call_me": {
+        "kind": "action",
+        "action": "toggle_mic",
+        "say": "",
+    },
+    "circle_cw": {
+        "kind": "action",
+        "action": "hotkey",
+        "keys": ["alt", "tab"],
+        "say": "Следующее окно.",
+    },
+    "circle_ccw": {
+        "kind": "action",
+        "action": "hotkey",
+        "keys": ["alt", "shift", "tab"],
+        "say": "Предыдущее окно.",
+    },
+    "push": _window_action("minimize", say="Убираю окно."),
+    "pull": _window_action("restore", say="Возвращаю окно."),
+    "clap": {
+        "kind": "action",
+        "action": "key",
+        "key": "playpause",
+        "say": "",
+    },
+    "stop": {
+        "kind": "macro",
+        "steps": [
+            _pointer_action("release"),
+            {"kind": "action", "action": "stop_speaking"},
+        ],
+        "say": "Остановлено.",
+    },
+    "confirm": {
+        "kind": "action",
+        "action": "key",
+        "key": "enter",
+        "say": "Подтверждено.",
+    },
+    "zoom_in": _window_action("resize", delta=0.12, say="Окно больше."),
+    "zoom_out": _window_action("resize", delta=-0.12, say="Окно меньше."),
+    "rotate_cw": _window_action(
+        "desktop", direction="right", say="Рабочий стол вправо."
+    ),
+    "rotate_ccw": _window_action(
+        "desktop", direction="left", say="Рабочий стол влево."
+    ),
+}
+
+
+def _snap_bounds(work, side):
+    """Возвращает (x, y, width, height) привязки окна к краю."""
+
+    left, top, right, bottom = work
+    width = max(1, int(right) - int(left))
+    height = max(1, int(bottom) - int(top))
+    if side == "left":
+        return (left, top, width // 2, height)
+    if side == "right":
+        return (left + width // 2, top, width // 2, height)
+    if side == "top":
+        return (left, top, width, height // 2)
+    if side == "bottom":
+        return (left, top + height // 2, width, height // 2)
+    return (left, top, width, height)
+
+
+def _resize_bounds(rect, delta, min_width=320, min_height=240):
+    """Масштабирует окно вокруг центра, не уходя ниже минимума."""
+
+    left, top, right, bottom = rect
+    width = max(min_width, int((int(right) - int(left)) * (1.0 + float(delta))))
+    height = max(
+        min_height, int((int(bottom) - int(top)) * (1.0 + float(delta)))
+    )
+    center_x = (int(left) + int(right)) // 2
+    center_y = (int(top) + int(bottom)) // 2
+    return (
+        center_x - width // 2,
+        center_y - height // 2,
+        width,
+        height,
+    )
+
+
+def _win32_window():
+    try:
+        import win32api
+        import win32con
+        import win32gui
+    except Exception:
+        return None, None, None
+    return win32gui, win32con, win32api
+
+
+def _action_name(action):
+    if not isinstance(action, dict):
+        return "none"
+    kind = str(action.get("kind") or "").strip().lower()
+    op = str(action.get("action") or "").strip().lower()
+    if kind == "window" and op == "desktop":
+        # Направление нужно UI для вспышки у левого/правого края.
+        direction = str(action.get("direction") or "right").strip().lower()
+        return f"desktop_{direction}"
+    return str(
+        action.get("mode")
+        or action.get("action")
+        or action.get("kind")
+        or "none"
+    )
+
+
+def _action_label(action):
+    if not isinstance(action, dict):
+        return ACTION_LABELS["none"]
+    kind = str(action.get("kind") or "action").strip().lower()
+    if kind == "window":
+        return ACTION_LABELS.get(
+            str(action.get("action") or ""), ACTION_LABELS["window"]
+        )
+    if kind == "pointer":
+        return ACTION_LABELS.get(
+            str(action.get("mode") or ""), ACTION_LABELS["move"]
+        )
+    if kind == "macro":
+        return ACTION_LABELS["macro"]
+    if kind == "none":
+        return ACTION_LABELS["none"]
+    if kind == "command":
+        return ACTION_LABELS["command"]
+    name = str(action.get("action") or kind).strip().lower()
+    if name in {"key", "hotkey"}:
+        return ACTION_LABELS[name]
+    return ACTION_LABELS.get(name, name)
+
 
 DEFAULT_PROFILES = {
     "media": DEFAULT_ACTIONS,
@@ -300,6 +564,7 @@ DEFAULT_PROFILES = {
             "say": "Стоп.",
         },
     },
+    "marvel": MARVEL_ACTIONS,
 }
 
 GESTURE_LABELS = {
@@ -445,7 +710,7 @@ class _Stabilizer:
             self.frames = 1
             self.since = now
         hold = HOLD_FRAMES.get(
-            candidate, int(settings.get("stability_frames") or 3)
+            candidate, int(settings.get("stability_frames") or 2)
         )
         if self.frames < hold:
             return ""
@@ -456,7 +721,7 @@ class _Stabilizer:
             return ""
         if candidate == self.last_emitted:
             return ""
-        cooldown = float(settings.get("cooldown_ms") or 900) / 1000.0
+        cooldown = float(settings.get("cooldown_ms") or 650) / 1000.0
         if candidate.startswith(DYNAMIC_PREFIXES):
             cooldown = min(cooldown, 0.55)
         if now - self.last_emit < cooldown:
@@ -502,6 +767,23 @@ HAND_CONNECTIONS = (
 
 SWIPE_WINDOW = 0.45
 SWIPE_DISTANCE = 0.17
+
+# Щипок измеряем в долях ладони, а не в пикселях кадра. Два порога
+# дают гистерезис: «схватить» строже, чем «отпустить», иначе дрожание
+# пальца превращается в поток кликов и сорванных захватов.
+PINCH_TOUCH = 0.18
+PINCH_START = 0.22
+PINCH_RELEASE = 0.34
+# Кончик указательного не должен быть прижат к ладони — иначе кулак с
+# большим пальцем поверх пальцев принимался бы за щипок.
+PINCH_MIN_REACH = 1.10
+PINCH_GUARD_SEC = 0.45
+
+# Защита от «фантомных» рук: трекер MediaPipe иногда продолжает вести
+# фон после ухода руки. Слишком маленькое или неуверенное обнаружение
+# не должно двигать курсор и выполнять действия.
+MIN_HAND_SIZE = 0.06
+MIN_HAND_SCORE = 0.35
 
 
 def _as_float(value, default, minimum=0.0, maximum=1.0):
@@ -575,39 +857,44 @@ def load_gesture_settings():
     )
     settings["num_hands"] = _as_int(settings.get("num_hands"), 2, 1, 2)
     settings["detection_width"] = _as_int(
-        settings.get("detection_width"), 480, 160, 960
+        settings.get("detection_width"), 320, 160, 960
     )
     settings["stability_frames"] = _as_int(
-        settings.get("stability_frames"), 3, 1, 20
+        settings.get("stability_frames"), 2, 1, 20
     )
     settings["cooldown_ms"] = _as_int(
-        settings.get("cooldown_ms"), 900, 100, 10000
+        settings.get("cooldown_ms"), 650, 100, 10000
     )
     settings["min_detection_confidence"] = _as_float(
-        settings.get("min_detection_confidence"), 0.6, 0.1, 0.99
+        settings.get("min_detection_confidence"), 0.7, 0.1, 0.99
     )
     settings["min_tracking_confidence"] = _as_float(
-        settings.get("min_tracking_confidence"), 0.5, 0.1, 0.99
+        settings.get("min_tracking_confidence"), 0.7, 0.1, 0.99
     )
     settings["speak_actions"] = bool(settings.get("speak_actions", True))
     settings["face_detection"] = bool(
         settings.get("face_detection", True)
     )
     pointer = settings["pointer"]
-    pointer["enabled"] = bool(pointer.get("enabled", False))
+    pointer["enabled"] = bool(pointer.get("enabled", True))
     pointer["smoothing"] = _as_float(
-        pointer.get("smoothing"), 0.35, 0.05, 0.95
+        pointer.get("smoothing"), 0.55, 0.05, 0.95
     )
     pointer["dead_zone"] = _as_float(
-        pointer.get("dead_zone"), 0.012, 0.0, 0.2
+        pointer.get("dead_zone"), 0.008, 0.0, 0.2
+    )
+    pointer["sensitivity"] = _as_float(
+        pointer.get("sensitivity"), 1.15, 0.5, 2.5
     )
     pointer["click_cooldown_ms"] = _as_int(
         pointer.get("click_cooldown_ms"), 350, 100, 2000
     )
+    pointer["arm_ms"] = _as_int(pointer.get("arm_ms"), 200, 0, 1500)
     pointer["scroll_speed"] = _as_int(
         pointer.get("scroll_speed"), 3, 1, 20
     )
     pointer["optical_flow"] = bool(pointer.get("optical_flow", True))
+    pointer["grab_windows"] = bool(pointer.get("grab_windows", True))
     dynamic = settings["dynamic"]
     dynamic["swipe_distance"] = _as_float(
         dynamic.get("swipe_distance"), 0.17, 0.05, 0.6
@@ -662,8 +949,23 @@ def load_gesture_settings():
     if legacy_actions:
         profiles["media"].update(legacy_actions)
         profiles.setdefault("jarvis", {}).update(legacy_actions)
-    profile = str(settings.get("profile") or "media").strip().lower()
-    settings["profile"] = profile if profile in profiles else "media"
+    profile = str(settings.get("profile") or "marvel").strip().lower()
+    # Профили media/jarvis/pointer/windows/presentation слиты в один
+    # Marvel: старая раскладка остаётся для hand_profiles, но активным
+    # всегда становится единый набор, где у каждого жеста есть действие.
+    legacy_profile = profile in {
+        "media",
+        "jarvis",
+        "pointer",
+        "windows",
+        "presentation",
+    }
+    if legacy_profile:
+        profile = "marvel"
+        # Указатель был opt-in в старых профилях; в Marvel он — часть
+        # управления рукой, поэтому при миграции включаем его.
+        settings["pointer"]["enabled"] = True
+    settings["profile"] = profile if profile in profiles else "marvel"
     settings["profiles"] = profiles
     settings["actions"] = profiles[settings["profile"]]
     return performance.clamp_gestures(settings)
@@ -691,6 +993,56 @@ def _hand_size(landmarks):
     base = _dist(landmarks[0], landmarks[9])
     span = _dist(landmarks[5], landmarks[17])
     return max(0.03, base + span * 0.5)
+
+
+def _hand_is_usable(landmarks, score=0.0):
+    """Отсеивает крошечные и неуверенные обнаружения.
+
+    Фантомная рука на фоне обычно меньше настоящей и имеет низкий
+    handedness-score. Такие треки можно рисовать, но нельзя отдавать
+    им управление курсором и действиями.
+    """
+
+    if _hand_size(landmarks) < MIN_HAND_SIZE:
+        return False
+    if score and float(score) < MIN_HAND_SCORE:
+        return False
+    return True
+
+
+def _pinch_ratio(landmarks, aspect=1.0):
+    """Расстояние кончиков большого и указательного в долях ладони.
+
+    Координаты MediaPipe нормированы на ширину и высоту кадра отдельно,
+    поэтому на кадре 16:9 горизонталь «сжата». Умножаем X на aspect,
+    чтобы щипок одинаково измерялся при любой ориентации руки и камеры.
+    """
+
+    width_scale = max(0.2, min(5.0, float(aspect or 1.0)))
+
+    def delta(first, second):
+        dx = (float(first.x) - float(second.x)) * width_scale
+        dy = float(first.y) - float(second.y)
+        return math.hypot(dx, dy)
+
+    tip = delta(landmarks[4], landmarks[8])
+    base = delta(landmarks[0], landmarks[9])
+    span = delta(landmarks[5], landmarks[17])
+    return tip / max(0.03, base + span * 0.5)
+
+
+def _index_reach(landmarks):
+    """Насколько кончик указательного вытянут от запястья.
+
+    У кулака кончик возвращается к ладони (≈1.0 и меньше), у щипка и
+    указания остаётся вытянутым (≈1.3–2.0). Это отличает настоящий
+    щипок от кулака, поверх которого лежит большой палец.
+    """
+
+    mcp = _dist(landmarks[0], landmarks[5])
+    if mcp <= 1e-6:
+        return 0.0
+    return _dist(landmarks[0], landmarks[8]) / mcp
 
 
 def _extended(landmarks, tip, pip, mcp, wrist=0):
@@ -771,12 +1123,12 @@ def _gesture_from_landmarks(
     swipe_window=SWIPE_WINDOW,
     swipe_distance=SWIPE_DISTANCE,
     circle_min_angle=300,
+    aspect=1.0,
 ):
     fingers = _finger_states(landmarks)
     count = sum(1 for value in fingers if value)
     thumb, index, middle, ring, pinky = fingers
-    size = _hand_size(landmarks)
-    pinch = _dist(landmarks[4], landmarks[8]) / size
+    pinch = _pinch_ratio(landmarks, aspect)
 
     # Свайпы и круги проверяем раньше статических жестов.
     if history is not None and len(history) >= 3 and count >= 3:
@@ -797,10 +1149,14 @@ def _gesture_from_landmarks(
             if abs(dy) >= swipe_distance and abs(dy) > abs(dx) * 1.15:
                 return ("swipe_down" if dy > 0 else "swipe_up"), fingers, pinch
 
-    if pinch < 0.08 and middle and ring and pinky and not index:
-        return "ok", fingers, pinch
+    if middle and ring and pinky and not index:
+        # OK — кончик указательного уходит к большому, но остальные
+        # пальцы раскрыты. Порог мягче прежнего: на реальной камере
+        # подушечки редко соприкасаются идеально.
+        if pinch < 0.16:
+            return "ok", fingers, pinch
 
-    if pinch < 0.055:
+    if pinch < PINCH_TOUCH and _index_reach(landmarks) >= PINCH_MIN_REACH:
         return "pinch", fingers, pinch
 
     if thumb and index and not middle and not ring and not pinky:
@@ -969,6 +1325,7 @@ class GestureService:
         self._hands = 0
         self._last_gesture = ""
         self._last_action = ""
+        self._last_action_label = ""
         self._last_at = 0.0
         self._frames = 0
         self._fps = 0.0
@@ -992,6 +1349,15 @@ class GestureService:
         self._pointer_dragging = False
         self._pointer_last_click = 0.0
         self._pointer_scroll_y = None
+        self._pointer_grab = False
+        self._pointer_guard_until = 0.0
+        self._pointer_armed = False
+        self._pointer_arm_since = 0.0
+        self._pointer_pinch_since = 0.0
+        self._grab_hwnd = 0
+        self._grab_offset = (0, 0)
+        self._grab_info = {}
+        self._grab_event_at = 0.0
         self._prev_gray = None
         self._prev_tip = None
         self._last_overlay_at = 0.0
@@ -1083,6 +1449,7 @@ class GestureService:
             self._stop_service()
 
     def _stop_service(self):
+        self._grab_release(silent=True)
         with self._lock:
             self._stop.set()
             if self._camera is not None:
@@ -1133,7 +1500,10 @@ class GestureService:
             self._settings["pointer"] = pointer
             if not enabled:
                 self._reset_pointer()
-            if enabled and self._settings.get("profile") != "pointer":
+            if enabled and self._settings.get("profile") not in {
+                "pointer",
+                "marvel",
+            }:
                 self._settings["profile"] = "pointer"
                 self._settings["actions"] = (
                     self._settings.get("profiles") or {}
@@ -1148,7 +1518,7 @@ class GestureService:
 
     def _active_actions(self):
         profiles = self._settings.get("profiles") or {}
-        name = self._settings.get("profile") or "media"
+        name = self._settings.get("profile") or "marvel"
         return profiles.get(name) or self._settings.get("actions") or {}
 
     def _reset_pointer(self):
@@ -1157,9 +1527,25 @@ class GestureService:
         self._pointer_pinch_started = 0.0
         self._pointer_dragging = False
         self._pointer_scroll_y = None
+        self._pointer_grab = False
+        self._grab_release(silent=True)
         self._pointer_x = 0.5
         self._pointer_y = 0.5
+        self._pointer_guard_until = 0.0
+        self._pointer_armed = False
+        self._pointer_arm_since = 0.0
+        self._pointer_pinch_since = 0.0
         self._prev_tip = None
+
+    def _pointer_allowed(self):
+        """В Marvel рука ведёт курсор; set_pointer может его отключить."""
+
+        profile = str(self._settings.get("profile") or "")
+        if profile not in {"marvel", "pointer"}:
+            return False
+        return bool(
+            (self._settings.get("pointer") or {}).get("enabled", False)
+        )
 
     # ------------------------------------------------------------------
     # Обработка кадров
@@ -1193,13 +1579,13 @@ class GestureService:
             running_mode=vision.RunningMode.VIDEO,
             num_hands=int(self._settings.get("num_hands") or 1),
             min_hand_detection_confidence=float(
-                self._settings.get("min_detection_confidence") or 0.6
+                self._settings.get("min_detection_confidence") or 0.7
             ),
             min_hand_presence_confidence=float(
-                self._settings.get("min_detection_confidence") or 0.6
+                self._settings.get("min_detection_confidence") or 0.7
             ),
             min_tracking_confidence=float(
-                self._settings.get("min_tracking_confidence") or 0.5
+                self._settings.get("min_tracking_confidence") or 0.7
             ),
         )
         return mp, vision, vision.HandLandmarker.create_from_options(options)
@@ -1209,8 +1595,8 @@ class GestureService:
 
         return (
             int(self._settings.get("num_hands") or 1),
-            float(self._settings.get("min_detection_confidence") or 0.6),
-            float(self._settings.get("min_tracking_confidence") or 0.5),
+            float(self._settings.get("min_detection_confidence") or 0.7),
+            float(self._settings.get("min_tracking_confidence") or 0.7),
         )
 
     def _ensure_landmarker(self):
@@ -1343,10 +1729,26 @@ class GestureService:
         labels = []
         action_label = ""
         two_label = ""
+        aspect = float(frame.shape[1]) / max(1.0, float(frame.shape[0]))
 
-        if len(tracks) >= 2 and self._settings["two_hands"].get(
-            "enabled", True
+        if (
+            len(tracks) >= 2
+            and self._settings["two_hands"].get("enabled", True)
+            and all(
+                _hand_is_usable(points, track.confidence)
+                for track, points in tracks[:2]
+            )
         ):
+            if (
+                self._pointer_active
+                or self._pointer_pinched
+                or self._pointer_dragging
+                or self._pointer_grab
+            ):
+                # Двумя руками управляем окном/зумом, а не курсором:
+                # отпускаем возможный захват, чтобы состояния не
+                # смешивались.
+                self._pointer_lost()
             points = [item[1] for item in tracks[:2]]
             # Порядок рук в результате MediaPipe не гарантирован:
             # сортируем по X, иначе угол поворота скачет на 180°.
@@ -1377,15 +1779,33 @@ class GestureService:
             self._two_distance_history.clear()
             self._two_stabilizer.decay()
 
+        usable_tracks = [
+            (track, points)
+            for track, points in tracks
+            if _hand_is_usable(points, track.confidence)
+        ]
         primary_track = None
-        if tracks:
+        if usable_tracks:
             primary_track = max(
-                tracks,
+                usable_tracks,
                 key=lambda item: (
                     (_bbox(item[1])[2] - _bbox(item[1])[0])
                     * (_bbox(item[1])[3] - _bbox(item[1])[1])
                 ),
             )
+        else:
+            # Все обнаружения отбракованы как фантомные: обязательно
+            # отпускаем окно/кнопку и сбрасываем «взвод» указателя.
+            if (
+                self._pointer_active
+                or self._pointer_pinched
+                or self._pointer_dragging
+                or self._pointer_grab
+            ):
+                self._pointer_lost()
+            self._pointer_armed = False
+            self._pointer_arm_since = 0.0
+            self._pointer_pinch_since = 0.0
 
         if two_label:
             # Двухручная комбинация приоритетнее одиночных жестов.
@@ -1404,15 +1824,39 @@ class GestureService:
         else:
             for track, points in tracks:
                 candidate, pinch, emitted = self._hand_gesture(
-                    track, points
+                    track, points, aspect
                 )
                 if candidate:
                     track.gesture = candidate
+                usable = _hand_is_usable(points, track.confidence)
+                pointer_action = ""
+                if (
+                    usable
+                    and primary_track is not None
+                    and track is primary_track[0]
+                ):
+                    # Указатель обновляем до действия: щипок должен
+                    # успеть «забрать» жест, иначе L/кулак успевают
+                    # выполнить win+tab или остановку речи.
+                    pointer_action = self._pointer_update(
+                        points,
+                        candidate,
+                        frame,
+                        pinch,
+                        track.confidence,
+                    )
+                    if pointer_action in {"pinch", "grab", "drag"}:
+                        track.gesture = "pinch"
                 if track.gesture:
                     labels.append(
                         (track.gesture, track.side, track.confidence)
                     )
-                if emitted:
+                pointer_guard = (
+                    self._pointer_pinched
+                    or self._pointer_grab
+                    or time.monotonic() < self._pointer_guard_until
+                )
+                if emitted and usable and not pointer_guard:
                     action_label = self._emit(
                         emitted,
                         points,
@@ -1420,12 +1864,8 @@ class GestureService:
                         hands=len(tracks),
                         track=track,
                     ) or action_label
-                if primary_track is not None and track is primary_track[0]:
-                    pointer_action = self._pointer_update(
-                        points, candidate, frame, pinch
-                    )
-                    if pointer_action:
-                        action_label = pointer_action
+                elif pointer_action:
+                    action_label = pointer_action
             if not tracks:
                 self._hand = ""
                 self._size_history.clear()
@@ -1581,7 +2021,7 @@ class GestureService:
             self._face_failed = True
         return self._faces
 
-    def _hand_gesture(self, track, points):
+    def _hand_gesture(self, track, points, aspect=1.0):
         """Считает жест для одной руки с её собственной историей."""
 
         now = time.monotonic()
@@ -1601,6 +2041,7 @@ class GestureService:
             circle_min_angle=int(
                 dynamic.get("circle_min_angle") or 300
             ),
+            aspect=aspect,
         )
         track.size_history.append((now, _hand_size(points)))
         push_pull = self._size_dynamic(track.size_history)
@@ -1726,21 +2167,104 @@ class GestureService:
             return x, y
         return x, y
 
-    def _pointer_update(self, landmarks, candidate, frame, pinch):
+    def _pointer_update(
+        self, landmarks, candidate, frame, pinch, score=0.0
+    ):
         pointer = self._settings.get("pointer") or {}
-        enabled = bool(pointer.get("enabled", False))
-        if not enabled or self._settings.get("profile") != "pointer":
+        if not self._pointer_allowed():
             if self._pointer_active:
                 self._pointer_lost()
             return ""
-        if candidate == "open_palm":
+
+        fingers = _finger_states(landmarks)
+        _thumb, index, middle, ring, pinky = fingers
+        # OK похож на щипок соприкасающимися подушечками, но это
+        # отдельный жест: остальные пальцы раскрыты, указательный согнут.
+        ok_shape = middle and ring and pinky and not index
+        ratio = float(pinch)
+        reach = _index_reach(landmarks)
+        threshold = (
+            PINCH_RELEASE if self._pointer_pinched else PINCH_START
+        )
+        raw_pinch = (
+            ratio <= threshold
+            and reach >= PINCH_MIN_REACH
+            and not ok_shape
+        )
+        now = time.monotonic()
+        arm_sec = max(
+            0.0,
+            min(1.5, float(pointer.get("arm_ms", 200)) / 1000.0),
+        )
+        pointing = index and not middle and not ring and not pinky
+        # Peace — тоже управляющая поза (скролл), поэтому её удержание
+        # взводит указатель наравне с указанием.
+        arming_pose = pointing or candidate == "peace"
+
+        # Указатель «взводится» только устойчивой позой. Печать по
+        # клавиатуре или рука, попавшая в кадр на мгновение, не должна
+        # дёргать курсор и тем более хватать окна.
+        if raw_pinch and self._pointer_pinch_since <= 0.0:
+            self._pointer_pinch_since = now
+        elif not raw_pinch:
+            self._pointer_pinch_since = 0.0
+
+        if arming_pose and not self._pointer_armed:
+            if self._pointer_arm_since <= 0.0:
+                self._pointer_arm_since = now
+                if arm_sec <= 0.0:
+                    self._pointer_armed = True
+            elif now - self._pointer_arm_since >= arm_sec:
+                self._pointer_armed = True
+        elif not arming_pose and not raw_pinch:
+            # Любая другая поза снимает «взвод»: следующее движение
+            # снова потребует устойчивого указания или щипка.
+            self._pointer_armed = False
+            self._pointer_arm_since = 0.0
+
+        pinch_ready = raw_pinch and (
+            self._pointer_armed
+            or (
+                self._pointer_pinch_since > 0.0
+                and now - self._pointer_pinch_since >= arm_sec
+            )
+        )
+        if pinch_ready:
+            self._pointer_armed = True
+        pinched = pinch_ready
+
+        if pinched:
+            # Пока рука в щипке, классификатор может называть её L или
+            # кулаком — блокируем такие действия, чтобы win+tab и стоп
+            # речи не срабатывали посреди захвата окна.
+            self._pointer_guard_until = now + PINCH_GUARD_SEC
+        elif candidate == "open_palm":
             self._pointer_lost()
             return "release"
-        if candidate == "fist":
+        elif candidate == "fist":
             self._pointer_lost()
             return "pause"
-        if not _finger_states(landmarks)[1]:
+        elif not index:
+            # Указательный палец убран: не оставляем окно или кнопку
+            # мыши «зажатыми», если жест распался раньше времени.
+            if (
+                self._pointer_pinched
+                or self._pointer_dragging
+                or self._pointer_grab
+            ):
+                self._pointer_lost()
             return ""
+        elif not self._pointer_armed:
+            return ""
+        elif not _hand_is_usable(landmarks, score):
+            if (
+                self._pointer_active
+                or self._pointer_pinched
+                or self._pointer_grab
+            ):
+                self._pointer_lost()
+            return ""
+
         try:
             import pyautogui
 
@@ -1750,7 +2274,18 @@ class GestureService:
             x = max(0.0, min(1.0, float(landmarks[8].x)))
             y = max(0.0, min(1.0, float(landmarks[8].y)))
             x, y = self._refine_tip(frame, x, y)
-            if candidate == "peace":
+            # Размах: небольшая рука в кадре всё равно достаёт до краёв
+            # экрана. Значение 1.0 — без усиления.
+            sensitivity = max(
+                0.5, min(2.5, float(pointer.get("sensitivity") or 1.0))
+            )
+            if sensitivity != 1.0:
+                x = 0.5 + (x - 0.5) * sensitivity
+                y = 0.5 + (y - 0.5) * sensitivity
+            x = max(0.0, min(1.0, x))
+            y = max(0.0, min(1.0, y))
+
+            if candidate == "peace" and not pinched:
                 scroll_speed = int(pointer.get("scroll_speed") or 3)
                 if self._pointer_scroll_y is None:
                     self._pointer_scroll_y = y
@@ -1764,43 +2299,77 @@ class GestureService:
                 return "scroll"
 
             self._pointer_scroll_y = None
-            smoothing = float(pointer.get("smoothing") or 0.35)
-            dead_zone = float(pointer.get("dead_zone") or 0.012)
-            if abs(x - self._pointer_x) >= dead_zone or abs(
-                y - self._pointer_y
-            ) >= dead_zone:
-                self._pointer_x += (x - self._pointer_x) * smoothing
-                self._pointer_y += (y - self._pointer_y) * smoothing
+            smoothing = max(
+                0.05, min(0.95, float(pointer.get("smoothing") or 0.55))
+            )
+            dead_zone = max(
+                0.0, min(0.2, float(pointer.get("dead_zone") or 0.008))
+            )
+            distance = math.hypot(
+                x - self._pointer_x, y - self._pointer_y
+            )
+            if distance >= dead_zone:
+                # Медленное движение сглаживаем, быстрое догоняем почти
+                # мгновенно — иначе курсор «плывёт» с задержкой.
+                alpha = smoothing
+                if distance > 0.03:
+                    alpha = min(
+                        0.92, smoothing + (distance - 0.03) * 2.5
+                    )
+                self._pointer_x += (x - self._pointer_x) * alpha
+                self._pointer_y += (y - self._pointer_y) * alpha
                 pyautogui.moveTo(
                     int(self._pointer_x * screen_width),
                     int(self._pointer_y * screen_height),
                     duration=0,
                 )
 
-            pinched = float(pinch) < 0.075
-            now = time.monotonic()
             action = "move"
             if pinched and not self._pointer_pinched:
                 self._pointer_pinched = True
                 self._pointer_pinch_started = now
                 self._pointer_pinch_origin = (x, y)
-            elif pinched and self._pointer_pinched:
-                moved = math.hypot(
-                    x - self._pointer_pinch_origin[0],
-                    y - self._pointer_pinch_origin[1],
+                log.info(
+                    "[GESTURES] Щипок: ratio=%.2f reach=%.2f "
+                    "size=%.2f score=%.2f",
+                    ratio,
+                    reach,
+                    _hand_size(landmarks),
+                    float(score or 0.0),
                 )
-                if (
-                    not self._pointer_dragging
-                    and now - self._pointer_pinch_started >= 0.3
-                    and moved >= 0.02
-                ):
-                    pyautogui.mouseDown()
-                    self._pointer_dragging = True
-                if self._pointer_dragging:
-                    action = "drag"
+                # Marvel: щипок над окном «берёт» его целиком — окно
+                # едет за рукой, как голограмма. Над пустым столом
+                # остаётся обычный клик/перетаскивание.
+                self._pointer_grab = self._grab_begin(x, y)
+                action = "grab" if self._pointer_grab else "pinch"
+            elif pinched and self._pointer_pinched:
+                if self._pointer_grab:
+                    self._grab_move()
+                    action = "grab"
+                else:
+                    moved = math.hypot(
+                        x - self._pointer_pinch_origin[0],
+                        y - self._pointer_pinch_origin[1],
+                    )
+                    if (
+                        not self._pointer_dragging
+                        and now - self._pointer_pinch_started >= 0.25
+                        and moved >= 0.02
+                    ):
+                        pyautogui.mouseDown()
+                        self._pointer_dragging = True
+                    if self._pointer_dragging:
+                        action = "drag"
+                    else:
+                        action = "pinch"
             elif not pinched and self._pointer_pinched:
                 self._pointer_pinched = False
-                if self._pointer_dragging:
+                self._pointer_guard_until = now + PINCH_GUARD_SEC
+                if self._pointer_grab:
+                    self._pointer_grab = False
+                    self._grab_release()
+                    action = "grab_end"
+                elif self._pointer_dragging:
                     pyautogui.mouseUp()
                     self._pointer_dragging = False
                     action = "drag_end"
@@ -1831,11 +2400,288 @@ class GestureService:
                 pyautogui.mouseUp()
             except Exception:
                 pass
+        self._pointer_guard_until = time.monotonic() + 0.25
         self._pointer_pinched = False
         self._pointer_dragging = False
         self._pointer_scroll_y = None
         self._pointer_active = False
+        self._pointer_armed = False
+        self._pointer_arm_since = 0.0
+        self._pointer_pinch_since = 0.0
         self._prev_tip = None
+        if self._pointer_grab:
+            self._pointer_grab = False
+            self._grab_release()
+
+    # ------------------------------------------------------------------
+    # Захват и команды окон
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _window_pid(gui, handle):
+        try:
+            import win32process
+
+            _thread, pid = win32process.GetWindowThreadProcessId(handle)
+            return int(pid)
+        except Exception:
+            return 0
+
+    def _is_own_window(self, gui, handle):
+        import os
+
+        return bool(handle) and self._window_pid(gui, handle) == os.getpid()
+
+    def _usable_window(self, gui, handle):
+        """Окно, которое можно двигать: видимое, с заголовком и размером."""
+
+        if not handle or not gui.IsWindow(handle):
+            return False
+        if not gui.IsWindowVisible(handle) or gui.IsIconic(handle):
+            return False
+        try:
+            if not gui.GetWindowText(handle).strip():
+                return False
+            left, top, right, bottom = gui.GetWindowRect(handle)
+            return right - left >= 120 and bottom - top >= 90
+        except Exception:
+            return False
+
+    def _window_target(self):
+        gui, _con, _api = _win32_window()
+        if gui is None:
+            return 0
+        if self._grab_hwnd and gui.IsWindow(self._grab_hwnd):
+            return self._grab_hwnd
+        handle = gui.GetForegroundWindow()
+        if (
+            handle
+            and not self._is_own_window(gui, handle)
+            and self._usable_window(gui, handle)
+        ):
+            return handle
+        # В фокусе сам HUD: свайп не должен двигать JARVIS. Берём
+        # верхнее видимое окно другого процесса — то, с которым
+        # пользователь работал до этого.
+        found = []
+
+        def collect(candidate, _extra):
+            if self._is_own_window(gui, candidate):
+                return True
+            if self._usable_window(gui, candidate):
+                found.append(candidate)
+                return False
+            return True
+
+        try:
+            gui.EnumWindows(collect, None)
+        except Exception:
+            return 0
+        return int(found[0]) if found else 0
+
+    @staticmethod
+    def _work_area(gui, api, handle):
+        try:
+            monitor = api.MonitorFromWindow(handle, 2)
+            info = api.GetMonitorInfo(monitor)
+            return info.get("Work") or info.get("Monitor")
+        except Exception:
+            try:
+                import pyautogui
+
+                width, height = pyautogui.size()
+                return (0, 0, width, height)
+            except Exception:
+                return (0, 0, 1920, 1080)
+
+    def _window_command(self, action):
+        op = str(action.get("action") or "").strip().lower()
+        gui, con, api = _win32_window()
+        if gui is None or con is None:
+            self._error = "Для действий с окнами нужен pywin32."
+            return
+        handle = self._window_target()
+        if not handle:
+            return
+        try:
+            if op in {"maximize", "minimize", "restore"}:
+                flags = {
+                    "maximize": con.SW_MAXIMIZE,
+                    "minimize": con.SW_MINIMIZE,
+                    "restore": con.SW_RESTORE,
+                }
+                gui.ShowWindow(handle, flags[op])
+                if op == "restore":
+                    gui.SetForegroundWindow(handle)
+                return
+            if op.startswith("snap_"):
+                work = self._work_area(gui, api, handle)
+                bounds = _snap_bounds(work, op[5:])
+                gui.SetWindowPos(
+                    handle,
+                    con.HWND_TOP,
+                    int(bounds[0]),
+                    int(bounds[1]),
+                    int(bounds[2]),
+                    int(bounds[3]),
+                    con.SWP_NOACTIVATE,
+                )
+                return
+            if op == "resize":
+                rect = gui.GetWindowRect(handle)
+                bounds = _resize_bounds(
+                    rect, float(action.get("delta") or 0.12)
+                )
+                gui.SetWindowPos(
+                    handle,
+                    con.HWND_TOP,
+                    int(bounds[0]),
+                    int(bounds[1]),
+                    int(bounds[2]),
+                    int(bounds[3]),
+                    con.SWP_NOACTIVATE,
+                )
+                return
+            if op == "desktop":
+                import pyautogui
+
+                direction = str(action.get("direction") or "right")
+                pyautogui.hotkey("win", "ctrl", direction)
+                return
+        except Exception as error:
+            self._error = f"Окно {op}: {error}"
+            log.info("[GESTURES] Окно %s не сработало: %s", op, error)
+
+    def _grab_begin(self, hand_x=None, hand_y=None):
+        pointer = self._settings.get("pointer") or {}
+        if self._settings.get("profile") != "marvel":
+            return False
+        if not bool(pointer.get("grab_windows", True)):
+            return False
+        gui, con, _api = _win32_window()
+        if gui is None or con is None:
+            return False
+        try:
+            import os
+
+            import pyautogui
+
+            screen_width, screen_height = pyautogui.size()
+            if hand_x is None:
+                hand_x = self._pointer_x
+            if hand_y is None:
+                hand_y = self._pointer_y
+            cursor_x = int(hand_x * screen_width)
+            cursor_y = int(hand_y * screen_height)
+            handle = gui.WindowFromPoint((cursor_x, cursor_y))
+            if not handle:
+                return False
+            handle = gui.GetAncestor(handle, con.GA_ROOT)
+            if not handle or not gui.IsWindowVisible(handle):
+                return False
+            if gui.IsIconic(handle):
+                return False
+            class_name = gui.GetClassName(handle)
+            if class_name in {
+                "Progman",
+                "WorkerW",
+                "Shell_TrayWnd",
+                "Shell_SecondaryTrayWnd",
+            }:
+                return False
+            title = gui.GetWindowText(handle).strip()
+            if not title:
+                return False
+            try:
+                import win32process
+
+                _thread, pid = win32process.GetWindowThreadProcessId(handle)
+                if int(pid) == os.getpid():
+                    # Своё окно не хватаем: иначе HUD уезжает из-под
+                    # руки и жесты «ломаются».
+                    return False
+            except Exception:
+                pass
+            left, top, right, bottom = gui.GetWindowRect(handle)
+            if right - left < 120 or bottom - top < 90:
+                return False
+            self._grab_hwnd = int(handle)
+            self._grab_offset = (cursor_x - int(left), cursor_y - int(top))
+            self._grab_info = {
+                "active": True,
+                "title": title,
+                "rect": [int(left), int(top), int(right), int(bottom)],
+            }
+            self._grab_event_at = 0.0
+            self._publish_grab("start")
+            log.info("[GESTURES] Захват окна: %s", title)
+            return True
+        except Exception as error:
+            self._error = f"Захват окна: {error}"
+            log.info("[GESTURES] Захват окна не удался: %s", error)
+            return False
+
+    def _grab_move(self):
+        if not self._grab_hwnd:
+            return
+        gui, con, _api = _win32_window()
+        if gui is None or con is None:
+            return
+        try:
+            import pyautogui
+
+            screen_width, screen_height = pyautogui.size()
+            cursor_x = int(self._pointer_x * screen_width)
+            cursor_y = int(self._pointer_y * screen_height)
+            offset_x, offset_y = self._grab_offset
+            gui.SetWindowPos(
+                self._grab_hwnd,
+                con.HWND_TOP,
+                cursor_x - offset_x,
+                cursor_y - offset_y,
+                0,
+                0,
+                con.SWP_NOSIZE | con.SWP_NOACTIVATE,
+            )
+            rect = gui.GetWindowRect(self._grab_hwnd)
+            self._grab_info = {
+                "active": True,
+                "title": self._grab_info.get("title", ""),
+                "rect": [int(value) for value in rect],
+            }
+            now = time.monotonic()
+            if now - self._grab_event_at >= 0.2:
+                self._grab_event_at = now
+                self._publish_grab("move")
+        except Exception as error:
+            self._grab_release(silent=True)
+            self._error = f"Перемещение окна: {error}"
+
+    def _grab_release(self, silent=False):
+        had = bool(self._grab_hwnd)
+        title = str(self._grab_info.get("title") or "")
+        self._grab_hwnd = 0
+        self._grab_offset = (0, 0)
+        self._grab_info = {}
+        if had and not silent:
+            self._publish_grab("end", title=title)
+            log.info("[GESTURES] Окно отпущено: %s", title)
+
+    def _publish_grab(self, state, title=""):
+        try:
+            from app.main import publish_ui_event
+
+            publish_ui_event(
+                "gesture_grab",
+                {
+                    "state": state,
+                    "title": title or self._grab_info.get("title", ""),
+                    "rect": list(self._grab_info.get("rect") or []),
+                    "hand": self._hand,
+                },
+            )
+        except Exception:
+            pass
 
     def _publish_overlay(self, frame):
         if self._camera is None or frame is None:
@@ -1933,14 +2779,15 @@ class GestureService:
         action = self._actions_for_side(side).get(label)
         if not isinstance(action, dict):
             action = {"kind": "none"}
-        action_name = str(
-            action.get("mode")
-            or action.get("action")
-            or action.get("kind")
-            or "none"
-        )
+        action_name = _action_name(action)
+        self._last_action_label = _action_label(action)
         self._publish_ui_event(
-            label, action_name, landmarks, side=side, hands=hands
+            label,
+            action_name,
+            landmarks,
+            side=side,
+            hands=hands,
+            action_label=_action_label(action),
         )
         now = time.monotonic()
         mark_key = (label, action_name)
@@ -1953,6 +2800,14 @@ class GestureService:
             # «Слушаю» или переключение громкости дважды подряд.
             return action_name
         self._action_marks[mark_key] = now
+        score = float(getattr(track, "confidence", 0.0) or 0.0)
+        log.info(
+            "[GESTURES] Жест %s → %s (рука %s, score %.2f)",
+            label,
+            action_name,
+            side or "?",
+            score,
+        )
         try:
             self._execute(label, action)
         except Exception as error:
@@ -1960,7 +2815,15 @@ class GestureService:
             log.info("[GESTURES] Ошибка действия %s: %s", label, error)
         return action_name
 
-    def _publish_ui_event(self, label, action_name, landmarks, side="", hands=0):
+    def _publish_ui_event(
+        self,
+        label,
+        action_name,
+        landmarks,
+        side="",
+        hands=0,
+        action_label="",
+    ):
         try:
             from app.main import publish_ui_event
 
@@ -1970,9 +2833,10 @@ class GestureService:
                     "name": label,
                     "label": GESTURE_LABELS.get(label, label),
                     "action": action_name,
+                    "action_label": action_label,
                     "hand": side or self._hand,
                     "hands": int(hands or self._hands),
-                    "profile": self._settings.get("profile", "media"),
+                    "profile": self._settings.get("profile", "marvel"),
                     "per_hand": [
                         {
                             "side": item.get("side", ""),
@@ -1996,6 +2860,24 @@ class GestureService:
                 from app.main import submit_chat_message
 
                 submit_chat_message(text)
+            return
+
+        if kind == "macro":
+            steps = action.get("steps")
+            if isinstance(steps, (list, tuple)):
+                for step in steps:
+                    if isinstance(step, dict):
+                        self._execute(label, step)
+            say = str(action.get("say") or "").strip()
+            if say and self._settings.get("speak_actions", True):
+                self._announce(say)
+            return
+
+        if kind == "window":
+            self._window_command(action)
+            say = str(action.get("say") or "").strip()
+            if say and self._settings.get("speak_actions", True):
+                self._announce(say)
             return
 
         if kind == "pointer":
@@ -2156,6 +3038,7 @@ class GestureService:
                     self._last_gesture, self._last_gesture
                 ),
                 "last_action": self._last_action,
+                "last_action_label": self._last_action_label,
                 "last_at": self._last_at,
                 "fps": self._fps,
                 "error": self._error,
@@ -2163,32 +3046,35 @@ class GestureService:
                 "face_detection": bool(
                     self._settings.get("face_detection", True)
                 ),
-                "cooldown_ms": self._settings.get("cooldown_ms", 900),
-                "profile": self._settings.get("profile", "media"),
+                "cooldown_ms": self._settings.get("cooldown_ms", 650),
+                "profile": self._settings.get("profile", "marvel"),
                 "profile_label": PROFILE_LABELS.get(
-                    self._settings.get("profile", "media"),
-                    self._settings.get("profile", "media"),
+                    self._settings.get("profile", "marvel"),
+                    self._settings.get("profile", "marvel"),
                 ),
+                "unified": self._settings.get("profile") == "marvel",
                 "profiles": [
                     {"name": key, "label": value}
                     for key, value in PROFILE_LABELS.items()
                 ],
                 "pointer": dict(self._settings.get("pointer") or {}),
                 "pointer_active": self._pointer_active,
+                "pointer_allowed": self._pointer_allowed(),
                 "pointer_profile": self._settings.get("profile")
-                == "pointer",
+                in {"pointer", "marvel"},
+                "grab": dict(self._grab_info) if self._grab_info else None,
                 "actions": sorted(self._active_actions().keys()),
+                "legend": [
+                    {
+                        "name": key,
+                        "label": GESTURE_LABELS.get(key, key),
+                        "action": _action_name(value),
+                        "action_label": _action_label(value),
+                    }
+                    for key, value in self._active_actions().items()
+                ],
                 "action_map": {
-                    key: (
-                        str(
-                            value.get("mode")
-                            or value.get("action")
-                            or value.get("kind")
-                            or "none"
-                        )
-                        if isinstance(value, dict)
-                        else "none"
-                    )
+                    key: _action_name(value)
                     for key, value in self._active_actions().items()
                 },
                 "gestures": [

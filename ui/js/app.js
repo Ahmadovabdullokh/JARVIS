@@ -126,6 +126,13 @@
     cameraProbeBusy: false,
     lastGestureAction: "",
     lastGestureAt: 0,
+    lastGestureLabel: "",
+    lastGestureActionLabel: "",
+    grab: null,
+    grabAt: 0,
+    gestureFxAt: 0,
+    gestureFxSide: "",
+    landmarkTrail: {},
   };
 
   const els = {
@@ -262,8 +269,6 @@
     cameraQualityApply: byId("camera-quality-apply"),
     cameraProbe: byId("camera-probe"),
     cameraProbeResult: byId("camera-probe-result"),
-    gestureProfileSelect: byId("gesture-profile-select"),
-    gesturePointer: byId("gesture-pointer"),
     gestureState: byId("gesture-state"),
     gestureStateDetail: byId("gesture-state-detail"),
     gestureHand: byId("gesture-hand"),
@@ -274,6 +279,11 @@
     gestureFps: byId("gesture-fps"),
     gestureLegend: byId("gesture-legend"),
     gestureError: byId("gesture-error"),
+    gestureBanner: byId("gesture-banner"),
+    gestureBannerName: byId("gesture-banner-name"),
+    gestureBannerAction: byId("gesture-banner-action"),
+    gestureGrab: byId("gesture-grab"),
+    gestureGrabTitle: byId("gesture-grab-title"),
     cameraDriven: byId("camera-driven"),
     cameraBackend: byId("camera-backend"),
     cameraResolution: byId("camera-resolution"),
@@ -418,12 +428,94 @@
     }
     if (snapshot.camera || snapshot.gesture) {
       if (snapshot.camera) state.camera = snapshot.camera;
-      if (snapshot.gesture) state.gesture = snapshot.gesture;
+      if (snapshot.gesture) {
+        state.gesture = snapshot.gesture;
+        const serverGrab = snapshot.gesture.grab;
+        if (serverGrab && serverGrab.active) {
+          state.grab = {
+            active: true,
+            title: serverGrab.title || "",
+          };
+          state.grabAt = Date.now();
+        } else if (state.grab && Date.now() - state.grabAt > 1600) {
+          state.grab = null;
+        }
+      }
       if (Date.now() - state.cameraRenderAt > 350) {
         renderCamera();
       }
       applyCameraChrome();
       syncCameraStream();
+    }
+  }
+
+  function gestureEdgeFor(action) {
+    const value = String(action || "").toLowerCase();
+    if (value.indexOf("snap_left") >= 0) return "left";
+    if (value.indexOf("snap_right") >= 0) return "right";
+    if (value.indexOf("snap_top") >= 0 || value.indexOf("maximize") >= 0) {
+      return "top";
+    }
+    if (value.indexOf("snap_bottom") >= 0 || value.indexOf("minimize") >= 0) {
+      return "bottom";
+    }
+    if (value.indexOf("desktop") >= 0) {
+      return value.indexOf("left") >= 0 ? "left" : "right";
+    }
+    return "";
+  }
+
+  let gestureBannerTimer = 0;
+
+  function flashGesture(payload) {
+    state.gestureFxAt = performance.now();
+    state.gestureFxSide = gestureEdgeFor(payload.action);
+    if (!els.gestureBanner) return;
+    if (els.gestureBannerName) {
+      els.gestureBannerName.textContent =
+        payload.label || payload.name || "—";
+    }
+    if (els.gestureBannerAction) {
+      els.gestureBannerAction.textContent =
+        payload.action_label || payload.action || "—";
+    }
+    els.gestureBanner.hidden = false;
+    els.gestureBanner.classList.remove("is-live");
+    // Перезапуск CSS-анимации без таймеров на каждый кадр.
+    void els.gestureBanner.offsetWidth;
+    els.gestureBanner.classList.add("is-live");
+    window.clearTimeout(gestureBannerTimer);
+    gestureBannerTimer = window.setTimeout(function () {
+      if (!els.gestureBanner) return;
+      els.gestureBanner.classList.remove("is-live");
+      els.gestureBanner.hidden = true;
+    }, 1500);
+  }
+
+  function applyGrab(payload) {
+    const active = payload.state === "start" || payload.state === "move";
+    state.grab = active
+      ? { active: true, title: payload.title || "" }
+      : null;
+    state.grabAt = Date.now();
+    if (!els.gestureGrab) return;
+    els.gestureGrab.hidden = !active;
+    els.gestureGrab.classList.remove("is-live");
+    if (active) {
+      void els.gestureGrab.offsetWidth;
+      els.gestureGrab.classList.add("is-live");
+      if (els.gestureGrabTitle) {
+        els.gestureGrabTitle.textContent = payload.title || "объект";
+      }
+    }
+  }
+
+  function renderGrabBadge() {
+    if (!els.gestureGrab) return;
+    const active = Boolean(state.grab && state.grab.active);
+    els.gestureGrab.hidden = !active;
+    if (active && els.gestureGrabTitle) {
+      els.gestureGrabTitle.textContent = state.grab.title || "объект";
     }
   }
 
@@ -484,12 +576,21 @@
         if (payload && typeof payload === "object") {
           state.lastGestureAction = payload.action || "none";
           state.lastGestureAt = Date.now();
+          state.lastGestureLabel = payload.label || payload.name || "";
+          state.lastGestureActionLabel =
+            payload.action_label || payload.action || "";
+          flashGesture(payload);
           appendJournal(
             "system",
             "Жест: " + (payload.label || payload.name || "") +
-              " → " + (payload.action || "none")
+              " → " + (payload.action_label || payload.action || "none")
           );
           renderCamera();
+        }
+        break;
+      case "gesture_grab":
+        if (payload && typeof payload === "object") {
+          applyGrab(payload);
         }
         break;
       case "command_catalog":
@@ -1528,22 +1629,18 @@
       els.gestureLastDetail.textContent =
         gesture.last_gesture_label || "—";
     }
-    const action = state.lastGestureAction || gesture.last_action || "";
+    const action =
+      state.lastGestureActionLabel ||
+      gesture.last_action_label ||
+      state.lastGestureAction ||
+      gesture.last_action ||
+      "";
     if (els.gestureAction) {
       els.gestureAction.textContent = action || "—";
     }
     if (els.gestureProfile) {
       els.gestureProfile.textContent =
         gesture.profile_label || gesture.profile || "—";
-    }
-    if (els.gestureProfileSelect &&
-        document.activeElement !== els.gestureProfileSelect) {
-      els.gestureProfileSelect.value = gesture.profile || "media";
-    }
-    if (els.gesturePointer) {
-      els.gesturePointer.checked = Boolean(
-        gesture.pointer && gesture.pointer.enabled
-      );
     }
     if (els.gestureFps) els.gestureFps.textContent = String(gesture.fps || 0);
     const gestureError = String(gesture.error || "").trim();
@@ -1572,6 +1669,7 @@
       els.cameraPlaceholder.hidden = live && !state.cameraStreamError;
     }
     renderGestureLegend(gesture);
+    renderGrabBadge();
     applyCameraChrome();
     syncCameraStream();
   }
@@ -1581,22 +1679,35 @@
     const gestures = Array.isArray(gesture.gestures)
       ? gesture.gestures
       : [];
+    const legend = Array.isArray(gesture.legend) ? gesture.legend : null;
     const actionMap = gesture.action_map || {};
     const key = JSON.stringify([
-      gesture.profile || "media",
+      gesture.profile || "marvel",
       gestures,
+      legend,
       actionMap,
     ]);
     if (key === state.cameraLegendKey) return;
     state.cameraLegendKey = key;
-    const html = gestures.map(function (item) {
+    const rows = legend || gestures.map(function (item) {
       const name = String(item.name || "");
       const action = String(actionMap[name] || "none");
+      return {
+        name: name,
+        label: item.label || name,
+        action: action,
+        action_label: action,
+      };
+    });
+    const html = rows.map(function (item) {
+      const name = String(item.name || "");
+      const action = String(item.action || "none");
+      const off = action === "none" ? " is-off" : "";
       return (
-        '<div class="gesture-legend-row"><b>' +
+        '<div class="gesture-legend-row' + off + '"><b>' +
         escapeHtml(item.label || name) +
         "</b><span>" +
-        escapeHtml(action) +
+        escapeHtml(item.action_label || action) +
         "</span></div>"
       );
     }).join("");
@@ -1771,6 +1882,12 @@
     [13, 17], [17, 18], [18, 19], [19, 20],
     [0, 17],
   ];
+  const PALM_POINTS = [0, 5, 9, 13, 17];
+  const FINGERTIPS = [4, 8, 12, 16, 20];
+  const REDUCED_MOTION = Boolean(
+    window.matchMedia &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
 
   function gestureLabel(name) {
     const list = (state.gesture && state.gesture.gestures) || [];
@@ -1818,6 +1935,11 @@
     const offsetX = rect.left + (rect.width - drawWidth) / 2;
     const offsetY = rect.top + (rect.height - drawHeight) / 2;
     const colors = { Left: "#ffbe50", Right: "#50d2ff" };
+    const nowMs = performance.now();
+    if (!Array.isArray(data.hands) || data.hands.length === 0) {
+      // Без рук в кадре шлейф не должен «перескакивать» при возврате.
+      state.landmarkTrail = {};
+    }
 
     (data.faces || []).forEach(function (face) {
       if (!Array.isArray(face) || face.length < 4) return;
@@ -1846,8 +1968,8 @@
       }
       for (let index = 0; index < points.length; index += 1) {
         const target = smooth[index];
-        target[0] += ((Number(points[index][0]) || 0) - target[0]) * 0.45;
-        target[1] += ((Number(points[index][1]) || 0) - target[1]) * 0.45;
+        target[0] += ((Number(points[index][0]) || 0) - target[0]) * 0.6;
+        target[1] += ((Number(points[index][1]) || 0) - target[1]) * 0.6;
       }
       const color = colors[hand.side] || "#7fe3a3";
       const project = function (point) {
@@ -1856,9 +1978,49 @@
           offsetY + point[1] * drawHeight,
         ];
       };
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2.4;
+      let palmX = 0;
+      let palmY = 0;
+      PALM_POINTS.forEach(function (index) {
+        const projected = project(smooth[index]);
+        palmX += projected[0];
+        palmY += projected[1];
+      });
+      palmX /= PALM_POINTS.length;
+      palmY /= PALM_POINTS.length;
+
+      // Светящийся шлейф ладони — «энергия» руки в кадре.
+      let trail = state.landmarkTrail[key];
+      if (!trail) {
+        trail = [];
+        state.landmarkTrail[key] = trail;
+      }
+      trail.push([palmX, palmY]);
+      if (trail.length > 22) trail.shift();
+      if (!REDUCED_MOTION) {
+        ctx.save();
+        ctx.lineCap = "round";
+        for (let index = 1; index < trail.length; index += 1) {
+          const a = trail[index - 1];
+          const b = trail[index];
+          ctx.globalAlpha = (index / trail.length) * 0.28;
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1 + (index / trail.length) * 3.5;
+          ctx.beginPath();
+          ctx.moveTo(a[0], a[1]);
+          ctx.lineTo(b[0], b[1]);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Скелет в два прохода: широкое свечение + яркая линия.
+      ctx.save();
       ctx.lineCap = "round";
+      ctx.strokeStyle = color;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = REDUCED_MOTION ? 0 : 18;
+      ctx.globalAlpha = 0.2;
+      ctx.lineWidth = 9;
       ctx.beginPath();
       HAND_CONNECTIONS.forEach(function (connection) {
         const a = project(smooth[connection[0]]);
@@ -1867,24 +2029,150 @@
         ctx.lineTo(b[0], b[1]);
       });
       ctx.stroke();
-      ctx.fillStyle = "#ffffff";
-      smooth.forEach(function (point) {
-        const projected = project(point);
-        ctx.beginPath();
-        ctx.arc(projected[0], projected[1], 2.6, 0, Math.PI * 2);
-        ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.shadowBlur = 0;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      HAND_CONNECTIONS.forEach(function (connection) {
+        const a = project(smooth[connection[0]]);
+        const b = project(smooth[connection[1]]);
+        ctx.moveTo(a[0], a[1]);
+        ctx.lineTo(b[0], b[1]);
       });
+      ctx.stroke();
+      ctx.restore();
+
+      // Узлы и пульсирующие искры на кончиках пальцев.
+      smooth.forEach(function (point, index) {
+        const projected = project(point);
+        if (FINGERTIPS.indexOf(index) >= 0) {
+          const pulse = 0.5 + 0.5 * Math.sin(nowMs / 180 + index);
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.arc(
+            projected[0],
+            projected[1],
+            2.6 + pulse * 1.4,
+            0,
+            Math.PI * 2
+          );
+          ctx.fill();
+          if (!REDUCED_MOTION) {
+            ctx.strokeStyle = color;
+            ctx.globalAlpha = 0.28 + pulse * 0.32;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.arc(
+              projected[0],
+              projected[1],
+              5 + pulse * 6,
+              0,
+              Math.PI * 2
+            );
+            ctx.stroke();
+            ctx.globalAlpha = 1;
+          }
+        } else {
+          ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
+          ctx.beginPath();
+          ctx.arc(projected[0], projected[1], 2.1, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      });
+
+      // Дуговой реактор в центре ладони; при захвате он сжимается.
+      const wrist = project(smooth[0]);
+      const handRadius = Math.max(
+        16,
+        Math.min(72, Math.hypot(wrist[0] - palmX, wrist[1] - palmY) * 1.45)
+      );
+      const t = nowMs / 1000;
+      ctx.save();
+      ctx.translate(palmX, palmY);
+      if (!REDUCED_MOTION) {
+        ctx.rotate(t * 0.9);
+      }
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = 0.55;
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash([handRadius * 0.42, handRadius * 0.22]);
+      ctx.beginPath();
+      ctx.arc(0, 0, handRadius, 0, Math.PI * 1.45);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 0.34;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(0, 0, handRadius * 0.7, Math.PI * 0.2, Math.PI * 1.85);
+      ctx.stroke();
+      if (state.grab && state.grab.active) {
+        const pulse = REDUCED_MOTION ? 0.5 : 0.5 + 0.5 * Math.sin(t * 8);
+        ctx.globalAlpha = 0.45 + pulse * 0.35;
+        ctx.strokeStyle = "#ffd166";
+        ctx.lineWidth = 1.4 + pulse;
+        ctx.beginPath();
+        ctx.arc(0, 0, handRadius * (1.12 - pulse * 0.12), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+
       const text = [
         hand.side ? String(hand.side).toUpperCase() : "",
         gestureLabel(hand.gesture),
       ].filter(Boolean).join(" · ");
       if (text) {
-        const wrist = project(smooth[0]);
         ctx.font = "600 12px 'Segoe UI', system-ui, sans-serif";
+        const textWidth = ctx.measureText(text).width;
+        ctx.fillStyle = "rgba(4, 7, 10, 0.55)";
+        ctx.fillRect(wrist[0] + 5, wrist[1] + 8, textWidth + 10, 18);
         ctx.fillStyle = color;
-        ctx.fillText(text, wrist[0] + 8, wrist[1] + 18);
+        ctx.shadowColor = color;
+        ctx.shadowBlur = REDUCED_MOTION ? 0 : 8;
+        ctx.fillText(text, wrist[0] + 10, wrist[1] + 21);
+        ctx.shadowBlur = 0;
       }
     });
+
+    // Вспышка у края экрана после оконных жестов: свайп влево и т.п.
+    const fxAge = nowMs - state.gestureFxAt;
+    if (
+      state.gestureFxSide &&
+      fxAge >= 0 &&
+      fxAge < 520 &&
+      !REDUCED_MOTION
+    ) {
+      const side = state.gestureFxSide;
+      const fade = 1 - fxAge / 520;
+      let grad;
+      ctx.save();
+      ctx.globalAlpha = fade * 0.55;
+      if (side === "left") {
+        grad = ctx.createLinearGradient(0, 0, width * 0.38, 0);
+        grad.addColorStop(0, "rgba(255, 209, 102, 0.95)");
+        grad.addColorStop(1, "rgba(255, 209, 102, 0)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, width * 0.38, height);
+      } else if (side === "right") {
+        grad = ctx.createLinearGradient(width, 0, width * 0.62, 0);
+        grad.addColorStop(0, "rgba(80, 210, 255, 0.95)");
+        grad.addColorStop(1, "rgba(80, 210, 255, 0)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(width * 0.62, 0, width * 0.38, height);
+      } else if (side === "top") {
+        grad = ctx.createLinearGradient(0, 0, 0, height * 0.35);
+        grad.addColorStop(0, "rgba(255, 209, 102, 0.95)");
+        grad.addColorStop(1, "rgba(255, 209, 102, 0)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, width, height * 0.35);
+      } else {
+        grad = ctx.createLinearGradient(0, height, 0, height * 0.65);
+        grad.addColorStop(0, "rgba(80, 210, 255, 0.8)");
+        grad.addColorStop(1, "rgba(80, 210, 255, 0)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, height * 0.65, width, height * 0.35);
+      }
+      ctx.restore();
+    }
   }
 
   async function applyCamera() {
@@ -2004,39 +2292,6 @@
         immersive: state.cameraImmersive,
       });
     } catch (error) {
-      toast(error.message, "error");
-    }
-  }
-
-  async function setGestureProfile(profile) {
-    try {
-      const data = await Api.rpc("set_gestures_profile", {
-        profile: profile,
-      });
-      applyCameraData(data, false);
-      if (profile === "pointer") {
-        toast("Курсор включён. Кулак или ладонь — пауза.", "warning");
-      } else {
-        toast("Профиль жестов: " + profile + ".", "success");
-      }
-    } catch (error) {
-      renderCamera();
-      toast(error.message, "error");
-    }
-  }
-
-  async function setGesturePointer(enabled) {
-    try {
-      const data = await Api.rpc("set_pointer", {
-        enabled: Boolean(enabled),
-      });
-      applyCameraData(data, false);
-      toast(
-        enabled ? "Управление курсором включено." : "Курсор выключен.",
-        enabled ? "warning" : "success"
-      );
-    } catch (error) {
-      renderCamera();
       toast(error.message, "error");
     }
   }
@@ -2996,16 +3251,6 @@
     }
     if (els.cameraProbe) {
       els.cameraProbe.addEventListener("click", probeCameras);
-    }
-    if (els.gestureProfileSelect) {
-      els.gestureProfileSelect.addEventListener("change", function () {
-        setGestureProfile(els.gestureProfileSelect.value);
-      });
-    }
-    if (els.gesturePointer) {
-      els.gesturePointer.addEventListener("change", function () {
-        setGesturePointer(els.gesturePointer.checked);
-      });
     }
     els.openConfig.addEventListener("click", function () {
       openPath("config");

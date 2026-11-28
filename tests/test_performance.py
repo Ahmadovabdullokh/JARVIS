@@ -62,7 +62,7 @@ def test_low_profile_clamps_camera(monkeypatch):
     monkeypatch.setattr(performance, "detect_tier", lambda: "low")
     settings = {
         "stream_fps": 30,
-        "analyze_fps": 12,
+        "analyze_fps": 24,
         "jpeg_quality": 88,
         "sharpness": 0.5,
         "max_clients": 4,
@@ -72,7 +72,7 @@ def test_low_profile_clamps_camera(monkeypatch):
 
     assert settings == {
         "stream_fps": 30.0,
-        "analyze_fps": 12.0,
+        "analyze_fps": 18.0,
         "jpeg_quality": 78,
         "sharpness": 0.25,
         "max_clients": 2,
@@ -110,6 +110,13 @@ def test_low_profile_workers_and_budgets(monkeypatch):
     assert performance.clamp_tool_limit(100) == 40
     assert performance.clamp_tool_limit(25) == 25
     assert performance.category_planning_enabled() is False
+
+
+def test_low_profile_overlay_is_smooth(monkeypatch):
+    monkeypatch.setattr(performance, "is_low", lambda: True)
+
+    # Скелет в превью должен обновляться плавно, а не 6 раз в секунду.
+    assert performance.overlay_fps() == 12
 
 
 def test_bootstrap_payload_has_tier(monkeypatch):
