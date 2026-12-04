@@ -158,6 +158,7 @@ DEFAULT_CONFIG = {
         "target_language": "ru",
         "ocr_languages": "rus+eng",
         "tesseract_path": "",
+        "tessdata_path": "",
         "translate_engine": "auto",
         "explain_engine": "auto",
         "max_screenshot_side": 1600,

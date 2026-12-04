@@ -1,5 +1,7 @@
 ﻿# -*- mode: python ; coding: utf-8 -*-
 
+from pathlib import Path
+
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 
@@ -35,6 +37,11 @@ datas = [
 datas += collect_data_files("imageio_ffmpeg")
 datas += collect_data_files("webview")
 datas += collect_data_files("mediapipe")
+
+# Русский tessdata для OCR. Если папки нет (чистый клон без
+# install.ps1 -WithOCR), сборка просто не включает эти данные.
+if Path("tools/tesseract/tessdata").is_dir():
+    datas.append(("tools/tesseract/tessdata", "tools/tesseract/tessdata"))
 
 
 a = Analysis(

@@ -32,6 +32,7 @@ keystore.properties
 # Bundled third-party binaries (download locally, do not commit)
 tools/*.exe
 tools/*.dll
+tools/tesseract/tessdata/
 
 # Local debug screenshots
 screen_*.png

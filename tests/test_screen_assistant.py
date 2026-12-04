@@ -48,6 +48,29 @@ def test_pick_relevant_chunks_prefers_question_terms():
     assert "Python" in picked
 
 
+def test_find_tessdata_dir(tmp_path, monkeypatch):
+    tessdata = tmp_path / "tools" / "tesseract" / "tessdata"
+    tessdata.mkdir(parents=True)
+    (tessdata / "eng.traineddata").write_bytes(b"x")
+    monkeypatch.setattr(screen_assistant, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(
+        screen_assistant,
+        "find_tesseract",
+        lambda settings=None: "",
+    )
+    assert screen_assistant.find_tessdata_dir({}) == str(tessdata)
+
+
+def test_find_tessdata_dir_missing(tmp_path, monkeypatch):
+    monkeypatch.setattr(screen_assistant, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(
+        screen_assistant,
+        "find_tesseract",
+        lambda settings=None: "",
+    )
+    assert screen_assistant.find_tessdata_dir({}) == ""
+
+
 def test_tesseract_status_uses_finder(monkeypatch):
     monkeypatch.setattr(
         screen_assistant,

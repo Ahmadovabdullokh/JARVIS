@@ -82,7 +82,32 @@ if ($WithOCR) {
     else {
         Write-Host "[JARVIS] Tesseract already installed."
     }
-    Write-Host "[JARVIS] OCR languages: rus+eng (tessdata)."
+
+    # tessdata с русским языком: установщик Tesseract кладёт только
+    # eng/osd. Держим свои данные в tools\tesseract\tessdata, чтобы
+    # OCR работал без прав администратора.
+    $Tessdata = Join-Path $Root "tools\tesseract\tessdata"
+    New-Item -ItemType Directory -Force -Path $Tessdata | Out-Null
+    foreach ($Name in @("eng.traineddata", "osd.traineddata")) {
+        $Source = Join-Path $env:ProgramFiles "Tesseract-OCR\tessdata\$Name"
+        $Target = Join-Path $Tessdata $Name
+        if ((Test-Path -LiteralPath $Source) -and -not (Test-Path -LiteralPath $Target)) {
+            Copy-Item -LiteralPath $Source -Destination $Target -Force
+        }
+    }
+    $Rus = Join-Path $Tessdata "rus.traineddata"
+    if (-not (Test-Path -LiteralPath $Rus)) {
+        try {
+            $Url = "https://github.com/tesseract-ocr/tessdata/raw/main/rus.traineddata"
+            Write-Host "[JARVIS] Downloading rus.traineddata..."
+            Invoke-WebRequest -Uri $Url -OutFile $Rus -UseBasicParsing
+        }
+        catch {
+            Write-Warning "rus.traineddata download failed: $_"
+            Write-Warning "OCR will use eng only until the file is added."
+        }
+    }
+    Write-Host "[JARVIS] OCR languages: rus+eng (tools\tesseract\tessdata)."
 }
 else {
     Write-Host "[JARVIS] OCR пропущен (Tesseract: install.ps1 -WithOCR)."

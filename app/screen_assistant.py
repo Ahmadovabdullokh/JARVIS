@@ -81,6 +81,28 @@ def load_settings(config=None):
     return config_module.get_screen_assistant_config(config)
 
 
+def find_tessdata_dir(settings=None):
+    """Ищет папку tessdata с русским и английским языками."""
+
+    settings = settings or load_settings()
+    candidates = []
+    configured = str(settings.get("tessdata_path") or "").strip()
+    if configured:
+        candidates.append(Path(configured))
+    candidates.append(BASE_DIR / "tools" / "tesseract" / "tessdata")
+    tesseract_path = find_tesseract(settings)
+    if tesseract_path:
+        candidates.append(Path(tesseract_path).parent / "tessdata")
+    for candidate in candidates:
+        try:
+            if candidate and candidate.is_dir():
+                if any(candidate.glob("*.traineddata")):
+                    return str(candidate)
+        except Exception:
+            continue
+    return ""
+
+
 def find_tesseract(settings=None):
     """Ищет tesseract.exe в настройках, проекте, PATH и Program Files."""
 
@@ -675,10 +697,14 @@ class ScreenAssistant:
             elif longest > 2600:
                 prepared.thumbnail((2600, 2600))
             prepared = ImageOps.autocontrast(prepared)
+            tessdata_dir = find_tessdata_dir(settings)
+            ocr_config = "--psm 3"
+            if tessdata_dir:
+                ocr_config += f" --tessdata-dir {tessdata_dir}"
             data = pytesseract.image_to_data(
                 prepared,
                 lang=str(settings.get("ocr_languages") or "rus+eng"),
-                config="--psm 3",
+                config=ocr_config,
                 output_type=pytesseract.Output.DICT,
             )
             def _number(name, index):
