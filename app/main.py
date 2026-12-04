@@ -41,12 +41,13 @@ from app.voice_normalizer import process_voice_text
 
 log = get_logger(__name__)
 
-_COMMAND_QUEUE = queue.Queue()
-_UI_EVENTS = collections.deque(maxlen=20000)
+_COMMAND_QUEUE: queue.Queue = queue.Queue()
+_UI_EVENTS: collections.deque = collections.deque(maxlen=20000)
 _UI_EVENT_SEQ = itertools.count(1)
 _UI_EVENTS_LOCK = threading.Lock()
 _STOP_EVENT = threading.Event()
 _ACTIVE_AGENT = None
+_ACTIVE_LLM = None
 _LISTENER = None
 _MIC_ENABLED = True
 _TRANSCRIPT_PREVIEW = False
@@ -85,13 +86,13 @@ def needs_category_planning(text: str) -> bool:
 
 def submit_chat_message(
     text: str,
-    mode: str = None,
+    mode: str | None = None,
     on_reply=None,
 ) -> bool:
     text = str(text).strip()
     if not text:
         return False
-    item = ("chat", text, get_chat_mode(mode))
+    item: tuple = ("chat", text, get_chat_mode(mode))
     if on_reply is not None:
         item = (*item, on_reply)
     _COMMAND_QUEUE.put(item)
@@ -121,7 +122,7 @@ def stop_speaking() -> bool:
         return False
 
 
-def get_chat_mode(mode: str = None) -> str:
+def get_chat_mode(mode: str | None = None) -> str:
     normalized = str(mode or _CHAT_MODE).strip().lower()
     return normalized if normalized in CHAT_MODES else "tasks"
 
@@ -134,6 +135,64 @@ def set_chat_mode(mode: str) -> str:
 
 def get_listener():
     return _LISTENER
+
+
+def get_agent():
+    """Активный PCAgent (или None, если backend ещё не запущен)."""
+
+    return _ACTIVE_AGENT
+
+
+def get_llm():
+    """Активный LLMClient (или None)."""
+
+    return _ACTIVE_LLM
+
+
+def cancel_running_tasks() -> bool:
+    """Отменяет задачи агента, не останавливая основной цикл JARVIS."""
+
+    agent = _ACTIVE_AGENT
+    if agent is None:
+        return False
+    try:
+        agent.tasks.cancel_all()
+        return True
+    except Exception as error:
+        log.info(
+            "[JARVIS] Не удалось отменить задачи: %s: %s",
+            type(error).__name__,
+            error,
+        )
+        return False
+
+
+def speak_text_now(text: str) -> bool:
+    """Озвучивает короткий текст из мини-ассистента."""
+
+    value = str(text or "").strip()
+    tts = _TTS
+    if not value or tts is None:
+        return False
+    try:
+        tts.speak(value)
+        return True
+    except Exception as error:
+        log.info(
+            "[JARVIS] Озвучка не удалась: %s: %s",
+            type(error).__name__,
+            error,
+        )
+        return False
+
+
+def shutdown_screen_assistant() -> None:
+    try:
+        from app.screen_assistant import get_screen_assistant
+
+        get_screen_assistant().stop()
+    except Exception:
+        pass
 
 
 def microphone_enabled() -> bool:
@@ -256,6 +315,12 @@ def drain_ui_events(after_seq: int = 0):
 
 def stop_assistant(emergency: bool = False) -> None:
     _STOP_EVENT.set()
+    try:
+        from app.screen_assistant import get_screen_assistant
+
+        get_screen_assistant().cancel()
+    except Exception:
+        pass
     if emergency:
         try:
             from app import notifier
@@ -290,7 +355,7 @@ def stop_assistant(emergency: bool = False) -> None:
 
 
 def get_command_catalog(pc_agent: PCAgent) -> list[dict]:
-    disabled = getattr(pc_agent, "_disabled_legacy_tools", set())
+    disabled: set = getattr(pc_agent, "_disabled_legacy_tools", set())
     catalog = [
         item
         for item in pc_agent.get_tools()
@@ -608,6 +673,7 @@ def initialize():
         or llm_config["base_url"]
         or llm_config["provider"] == "ollama"
     )
+    global _ACTIVE_LLM
     llm = LLMClient(
         use_llm=llm_config["enabled"] and llm_available,
         api_key=llm_config["api_key"],
@@ -641,6 +707,7 @@ def initialize():
         untrusted_tool_names=pc_agent.untrusted_tools,
         request_timeout=llm_config["request_timeout"],
     )
+    _ACTIVE_LLM = llm
 
     def announce(message: str) -> None:
         _COMMAND_QUEUE.put(("announce", message))
@@ -773,8 +840,8 @@ def process_command(
     tts: TTS,
     pc_agent: PCAgent,
     llm: LLMClient,
-    memory: Memory = None,
-    persona_config: dict = None,
+    memory: Memory | None = None,
+    persona_config: dict | None = None,
     speak_output: bool = True,
     source: str = "chat",
     mode: str = "tasks",
@@ -1185,9 +1252,9 @@ def run_assistant(
     tts: TTS,
     pc_agent: PCAgent,
     llm: LLMClient,
-    memory: Memory = None,
-    persona_config: dict = None,
-    wake_config: dict = None,
+    memory: Memory | None = None,
+    persona_config: dict | None = None,
+    wake_config: dict | None = None,
 ) -> None:
     """
     Основной цикл голосового помощника.
@@ -1222,7 +1289,7 @@ def run_assistant(
             f"{type(error).__name__}: {error}"
         )
 
-    voice_commands = queue.Queue()
+    voice_commands: queue.Queue = queue.Queue()
     _STOP_EVENT.clear()
     pc_agent.safety.resume()
     stop_listening = _STOP_EVENT
@@ -1430,8 +1497,10 @@ def run_assistant(
             listener.close_meter()
         except Exception:
             pass
-        global _ACTIVE_AGENT
+        global _ACTIVE_AGENT, _ACTIVE_LLM
         _ACTIVE_AGENT = None
+        _ACTIVE_LLM = None
+        shutdown_screen_assistant()
 
 
 # ============================================================

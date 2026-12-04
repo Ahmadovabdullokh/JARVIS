@@ -29,7 +29,7 @@ def _contains_term(haystack: str, variant: str) -> bool:
     return re.search(pattern, haystack) is not None
 
 
-def _query_terms(query: str):
+def _query_terms(query: str | None):
     terms = []
     for raw in str(query or "").lower().replace("ё", "е").split():
         word = raw.strip(".,!?;:()[]{}\"'«»—–-")
@@ -245,7 +245,7 @@ class ToolRegistry:
             max_workers=max_workers,
             thread_name_prefix="JARVIS-Tool",
         )
-        self._futures = set()
+        self._futures: set = set()
         self._futures_lock = threading.Lock()
         self._closed = False
 

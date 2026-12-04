@@ -76,7 +76,7 @@ MAX_FRAME_BODY = 2 * 1024 * 1024
 
 # Статика: ?v=<hash> привязывает URL к содержимому файла, поэтому
 # браузер/телефон может держать его в кэше целый год без revalidate.
-_STATIC_VERSION_CACHE = {}
+_STATIC_VERSION_CACHE: dict[str, tuple] = {}
 _STATIC_VERSION_LOCK = threading.Lock()
 _INDEX_ASSET_RE = re.compile(
     r'(?P<prefix>(?:href|src)=")(?P<url>(?:css|js)/[^"?#]+)(?:\?v=[^"#]*)?"'
@@ -159,6 +159,19 @@ LOCAL_ONLY_METHODS = {
     "save_settings",
     "open_path",
     "reload_plugins",
+    # Мини-ассистент читает экран и страницу: только с ПК.
+    "mini_bootstrap",
+    "mini_action",
+    "mini_cancel",
+    "mini_state",
+    "mini_events",
+    "mini_result",
+    "mini_settings",
+    "mini_speak",
+    "mini_stop_agent",
+    "mini_copy",
+    "mini_window",
+    "mini_open_main",
 }
 
 # Автопереключение камеры на телефон: не чаще одного раза в N секунд,
@@ -273,7 +286,7 @@ AUTH_MAX_TRACKED = 4096
 # доверенного прокси (loopback или адреса из JARVIS_TRUSTED_PROXIES).
 DEFAULT_TRUSTED_PROXIES = {"127.0.0.1", "::1"}
 
-_auth_failures = {}  # ip -> [fails, banned_until, last_seen]
+_auth_failures: dict[str, list] = {}  # ip -> [fails, banned_until, last_seen]
 _auth_lock = threading.Lock()
 _started_at = time.monotonic()
 
@@ -1001,7 +1014,7 @@ def make_handler(bridge, token, allowed_methods=None):
                 return
 
             method = str(data.get("method", ""))
-            if method in LOCAL_ONLY_METHODS:
+            if method in LOCAL_ONLY_METHODS or method.startswith("mini_"):
                 self._send_json(
                     {
                         "ok": False,

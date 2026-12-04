@@ -663,7 +663,7 @@ def register(registry):
         context = max(0, min(int(context or 0), 5))
         results = []
         for path in _iter_files(root, include or "*", text_only=True):
-            text, error = _read_text(path, max_chars=400000)
+            text, read_error = _read_text(path, max_chars=400000)
             if text is None:
                 continue
             lines = text.splitlines()
@@ -773,9 +773,11 @@ def register(registry):
             except Exception as error:
                 parts.append(f"=== {item} ===\n{error}")
                 continue
-            text, error = _read_text(target, max_chars=per_file)
+            text, read_error = _read_text(target, max_chars=per_file)
             if text is None:
-                parts.append(f"=== {_relative(target, root)} ===\n{error}")
+                parts.append(
+                    f"=== {_relative(target, root)} ===\n{read_error}"
+                )
                 continue
             if state is not None:
                 state.mark_read(target)

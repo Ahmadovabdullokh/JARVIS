@@ -220,5 +220,42 @@
         },
         "profiles": {},
         "actions": {}
+    },
+    "screen_assistant": {
+        "enabled": true,
+        "show_on_start": false,
+        "hotkey": "<ctrl>+<alt>+s",
+        "hotkey_translate": "<ctrl>+<alt>+t",
+        "hotkey_explain": "<ctrl>+<alt>+e",
+        "hotkey_page": "<ctrl>+<alt>+p",
+        "width": 420,
+        "height": 620,
+        "button_size": 64,
+        "opacity": 1.0,
+        "always_on_top": true,
+        "remember_position": true,
+        "hide_on_fullscreen": true,
+        "target_language": "ru",
+        "ocr_languages": "rus+eng",
+        "tesseract_path": "",
+        "translate_engine": "auto",
+        "explain_engine": "auto",
+        "max_screenshot_side": 1600,
+        "screenshot_quality": 80,
+        "cache_ttl_seconds": 604800,
+        "agent_actions": true,
+        "page": {
+            "allow_clipboard": true,
+            "uia_timeout_seconds": 3.0,
+            "max_chars": 200000,
+            "chunk_chars": 3000,
+            "fetch_public_url": true,
+            "playwright": "auto"
+        },
+        "privacy": {
+            "cloud_vision": true,
+            "store_screenshots": false,
+            "store_results": false
+        }
     }
 }

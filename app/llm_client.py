@@ -766,7 +766,7 @@ class LLMClient:
         })
         return messages
 
-    def ask(self, prompt, system=None):
+    def ask(self, prompt, system=None, remember=True):
         if not self.use_llm or (
             not self.api_key and not self.allow_without_key
         ):
@@ -787,7 +787,7 @@ class LLMClient:
             answer = _strip_dsml(
                 message.get("content") or ""
             ).strip()
-            if answer:
+            if answer and remember:
                 self._append_history(prompt, answer)
             return answer
         except Exception as error:

@@ -21,7 +21,7 @@ _DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 _configured = False
 _lock = threading.Lock()
-_sinks = []
+_sinks: list = []
 
 _SECRET_PATTERNS = (
     (re.compile(r"(?i)([?&]token=)[^&\s\"']+"), r"\1***"),

@@ -1,6 +1,8 @@
 param(
     # Playwright + Chromium (~300-400 МБ) — только по явному запросу.
-    [switch]$WithPlaywright
+    [switch]$WithPlaywright,
+    # Tesseract OCR (~50-100 МБ) для точного перевода экрана.
+    [switch]$WithOCR
 )
 
 $ErrorActionPreference = "Stop"
@@ -56,6 +58,34 @@ if (-not (Test-Path -LiteralPath "config\config.json")) {
     Copy-Item -LiteralPath "config\config.example.json" `
         -Destination "config\config.json"
     Write-Host "[JARVIS] Created config\config.json from example."
+}
+
+if ($WithOCR) {
+    $Tesseract = Get-Command tesseract -ErrorAction SilentlyContinue
+    $TesseractExe = @(
+        (Join-Path $env:ProgramFiles "Tesseract-OCR\tesseract.exe"),
+        (Join-Path ${env:ProgramFiles(x86)} "Tesseract-OCR\tesseract.exe")
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } |
+        Select-Object -First 1
+    if (-not $Tesseract -and -not $TesseractExe) {
+        Write-Host "[JARVIS] Installing Tesseract OCR via winget..."
+        try {
+            & winget install --id UB-Mannheim.TesseractOCR -e `
+                --accept-source-agreements `
+                --accept-package-agreements
+        }
+        catch {
+            Write-Warning "Tesseract install failed: $_"
+            Write-Warning "Install Tesseract manually or use vision fallback."
+        }
+    }
+    else {
+        Write-Host "[JARVIS] Tesseract already installed."
+    }
+    Write-Host "[JARVIS] OCR languages: rus+eng (tessdata)."
+}
+else {
+    Write-Host "[JARVIS] OCR пропущен (Tesseract: install.ps1 -WithOCR)."
 }
 
 if ($WithPlaywright) {

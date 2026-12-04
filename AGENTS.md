@@ -27,6 +27,42 @@
   netfx-путь сломан; runtimeconfig генерируется в `data/dotnet.runtimeconfig.json`
   и требует `Microsoft.WindowsDesktop.App` (WinForms-бэкенд pywebview).
 
+## Мини-ассистент экрана (1.1.0)
+
+- Второе окно `ui/mini.html` создаётся в `run_web_ui` рядом с HUD:
+  `JARVIS MINI`, frameless/topmost, `WS_EX_TOOLWINDOW` (нет в Alt+Tab),
+  в режиме кнопки — `WS_EX_NOACTIVATE`. Позиция/режим —
+  `data/mini_assistant.json`; по умолчанию окно скрыто и вызывается
+  `Ctrl+Alt+S` (плюс `E`/`T`/`P` для быстрых действий).
+- `MiniWindowController` (`launcher_web.py`) управляет кнопкой/панелью
+  через Win32 (`SetWindowPos`, `SetWindowRgn`, `SetLayeredWindowAttributes`).
+  Важно: при `opacity >= 0.999` `WS_EX_LAYERED` снимается — WebView2
+  на layered-окне может стать чёрным. `pywebview.window.move()` в 5.4
+  падает на DPI != 100% (`SetWindowPos` с `None`), поэтому движение
+  сделано напрямую через Win32; размеры масштабируются по `GetDpiForWindow`.
+- JS↔Python: тот же `rpc()`, но `JarvisBridgeApi(consumer="mini")`;
+  `mini_window`/`mini_open_main` обрабатываются в launcher, остальные
+  `mini_*` — в `UiBridge`. `mini_events` — дешёвый опрос только событий
+  (без snapshot камеры), `mini_result` отдаёт полный текст по job_id.
+- `app/screen_assistant.py` — singleton-очередь задач: explain/translate/
+  ask screen, read/summarize/translate/ask page, chat с полным агентом.
+  События `screen_assistant_*` публикуются через `publish_ui_event`.
+- `app/screen_capture.py` — PrintWindow (`PW_RENDERFULLCONTENT`) +
+  ImageGrab fallback, DPI/мультимонитор, `hidden_window`.
+  `app/foreground_watch.py` хранит последнее внешнее окно — иначе
+  панель снимает саму себя. `app/page_reader.py` — UIA → clipboard →
+  requests/BS4 → Playwright с таймаутами и восстановлением буфера.
+- OCR: `find_tesseract()` ищет `screen_assistant.tesseract_path`,
+  `tools/tesseract/tesseract.exe`, PATH и Program Files. Установка —
+  `scripts\install.ps1 -WithOCR` (winget `UB-Mannheim.TesseractOCR`);
+  без Tesseract — vision-fallback. Проверка — `app.doctor`.
+- `mini_*` входят в `LOCAL_ONLY_METHODS`; remote-сервер дополнительно
+  отклоняет любой метод с префиксом `mini_` (403). Скриншоты не
+  сохраняются, в логах только длины/движки/время.
+- Сборка: `packaging/jarvis.iss` → `MyAppVersion "1.1.0"`,
+  `scripts\build.ps1 -Installer`; `ui/` уже целиком в `jarvis.spec`.
+  Smoke: `python launcher_web.py --smoke` закрывает оба окна.
+
 ## Патч site-packages (ВАЖНО)
 
 В `.venv/Lib/site-packages/webview/platforms/winforms.py` пропатчен

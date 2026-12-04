@@ -170,6 +170,7 @@ def run_checks():
         "edge_tts": "edge-tts",
         "dotenv": "python-dotenv",
         "sounddevice": "sounddevice",
+        "pywinauto": "pywinauto",
     }
     for module, package in required_modules.items():
         checks.append(
@@ -182,6 +183,7 @@ def run_checks():
         )
 
     optional_modules = {
+        "webview": "pywebview",
         "playwright": "playwright",
         "pytesseract": "pytesseract",
         "cv2": "opencv-python",
@@ -240,13 +242,50 @@ def run_checks():
             )
         )
 
-    tesseract = shutil.which("tesseract")
+    try:
+        from app.screen_assistant import find_tesseract
+
+        tesseract = find_tesseract()
+    except Exception:
+        tesseract = shutil.which("tesseract")
     checks.append(
         _check(
             "Tesseract OCR",
             bool(tesseract),
-            tesseract or "не найден в PATH",
-            "Установите Tesseract-OCR и добавьте в PATH.",
+            tesseract or "не найден; будет vision fallback",
+            "Запустите scripts\\install.ps1 -WithOCR.",
+        )
+    )
+
+    assistant_config = (
+        config.get("screen_assistant")
+        if isinstance(config.get("screen_assistant"), dict)
+        else {}
+    )
+    privacy = (
+        assistant_config.get("privacy")
+        if isinstance(assistant_config.get("privacy"), dict)
+        else {}
+    )
+    checks.append(
+        _check(
+            "Мини-ассистент экрана",
+            bool(assistant_config.get("enabled", True)),
+            "включён" if assistant_config.get("enabled", True) else "выключен",
+            "screen_assistant.enabled = true в config.json.",
+        )
+    )
+    checks.append(
+        _check(
+            "Groq Vision (объяснение экрана)",
+            bool(groq_api_key)
+            and bool(privacy.get("cloud_vision", True)),
+            (
+                "доступен"
+                if groq_api_key
+                else "нет GROQ_API_KEY"
+            ),
+            "Добавьте GROQ_API_KEY в .env.",
         )
     )
 

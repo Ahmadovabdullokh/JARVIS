@@ -7,6 +7,17 @@
 с приоритетами P0 (безопасность/связь), P1 (камера и удобство),
 P2 (архитектура и инфраструктура).
 
+## Мини-ассистент экрана (обновление 1.1.0) — реализовано
+
+План и решения вынесены в [`SCREEN_ASSISTANT_PLAN.md`](SCREEN_ASSISTANT_PLAN.md).
+Коротко: плавающая кнопка `Ctrl+Alt+S` + панель поверх всех окон (pywebview),
+объяснение экрана (Groq vision), перевод (Tesseract → fallback vision), чтение
+всей открытой страницы (UIA → clipboard → fetch → Playwright), краткое резюме,
+вопросы по экрану/странице и чат с полным JARVIS-агентом. OCR ставится через
+`scripts\install.ps1 -WithOCR`; без Tesseract работает vision-фолбэк. Тесты:
+`tests/test_screen_capture.py`, `test_page_reader.py`, `test_screen_assistant.py`,
+`test_mini_bridge.py`.
+
 ## Что реализовано в этом этапе
 
 | Задача | Статус | Где |

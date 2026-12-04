@@ -59,7 +59,8 @@ Write-Host "[JARVIS] Build complete: $DistDir\JARVIS.exe ($SizeMb MB)"
 if ($Installer) {
     $Iscc = @(
         (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"),
-        (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
+        (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
     ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } |
         Select-Object -First 1
     if (-not $Iscc) {

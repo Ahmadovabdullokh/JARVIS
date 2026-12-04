@@ -28,7 +28,7 @@ MODULES = [
     "ops",
 ]
 
-LOAD_ERRORS = []
+LOAD_ERRORS: list = []
 
 PLUGIN_MANAGER = None
 

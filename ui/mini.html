@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"
+    />
+    <title>JARVIS MINI</title>
+    <link rel="stylesheet" href="css/fonts.css?v=1.1.0" />
+    <link rel="stylesheet" href="css/tokens.css?v=1.1.0" />
+    <link rel="stylesheet" href="css/mini.css?v=1.1.0" />
+  </head>
+  <body data-mode="button">
+    <div id="app" class="app mode-button">
+      <button
+        id="mini-button"
+        class="mini-button"
+        type="button"
+        title="JARVIS MINI — открыть (Ctrl+Alt+S)"
+        aria-label="Открыть мини-ассистент JARVIS"
+      >
+        <span class="reactor" aria-hidden="true">
+          <span class="reactor-ring"></span>
+          <span class="reactor-core"></span>
+          <span class="reactor-spark"></span>
+        </span>
+        <span class="mini-badge" id="mini-badge" hidden></span>
+      </button>
+
+      <section id="panel" class="panel" aria-label="Мини-ассистент JARVIS">
+        <header id="panel-header" class="panel-header">
+          <div class="brand">
+            <span class="brand-dot"></span>
+            <span class="brand-name">JARVIS MINI</span>
+            <span class="agent-badge" id="agent-badge" title="JARVIS может выполнять действия на ПК">
+              агент
+            </span>
+          </div>
+          <div class="header-actions">
+            <button id="btn-pin" class="icon-button" type="button" title="Закрепить поверх окон">⌖</button>
+            <button id="btn-collapse" class="icon-button" type="button" title="Свернуть в кнопку">—</button>
+            <button id="btn-close" class="icon-button" type="button" title="Скрыть (Ctrl+Alt+S)">✕</button>
+          </div>
+        </header>
+
+        <div class="quick-actions">
+          <button class="quick" type="button" data-action="explain_screen">
+            <span>◎</span> Объяснить экран
+          </button>
+          <button class="quick" type="button" data-action="ask_screen">
+            <span>?</span> Спросить экран
+          </button>
+          <button class="quick" type="button" data-action="read_page">
+            <span>▤</span> Прочитать страницу
+          </button>
+          <button class="quick" type="button" data-action="summarize_page">
+            <span>≋</span> Кратко
+          </button>
+          <button class="quick" type="button" data-action="translate_screen">
+            <span>⇄</span> Перевести экран
+          </button>
+          <button class="quick" type="button" data-action="translate_page">
+            <span>⇄</span> Перевести страницу
+          </button>
+          <button class="quick" type="button" data-action="ask_page">
+            <span>?</span> Спросить страницу
+          </button>
+        </div>
+
+        <div class="scope-row">
+          <span class="scope-label">Экран:</span>
+          <label><input type="radio" name="scope" value="active" checked /> активное окно</label>
+          <label><input type="radio" name="scope" value="full" /> весь экран</label>
+        </div>
+
+        <main id="result" class="result" aria-live="polite">
+          <div class="empty-state">
+            <div class="empty-title">JARVIS MINI</div>
+            <div class="empty-text">
+              Объясню экран, прочитаю страницу целиком, сделаю краткое
+              резюме или выполню задачу. <br />
+              <kbd>Ctrl+Alt+S</kbd> — показать/скрыть.
+            </div>
+          </div>
+        </main>
+
+        <form id="chat-form" class="chat-form">
+          <textarea
+            id="chat-input"
+            rows="2"
+            placeholder="Задача или вопрос… (Ctrl+Enter)"
+            aria-label="Задача или вопрос"
+          ></textarea>
+          <button id="send-button" class="send-button" type="submit" title="Отправить">
+            ➤
+          </button>
+        </form>
+
+        <footer class="status-bar">
+          <span id="status-text" class="status-text">Готов</span>
+          <span id="engine-text" class="engine-text"></span>
+          <button id="btn-stop" class="stop-button" type="button" hidden>Стоп</button>
+        </footer>
+      </section>
+    </div>
+
+    <div id="toasts"></div>
+
+    <script src="js/api.js?v=1.1.0"></script>
+    <script src="js/utils.js?v=1.1.0"></script>
+    <script src="js/mini.js?v=1.1.0"></script>
+  </body>
+</html>

@@ -260,7 +260,7 @@ QUERY_TOOL_HINTS = [
     ),
 ]
 
-_HINT_CACHE = {}
+_HINT_CACHE: dict[str, list] = {}
 _HINT_COMPILED = None
 
 
@@ -507,7 +507,13 @@ class PCAgent:
     # SCREEN VISION AND CONTROL
     # =========================================================
 
-    def _analyze_jpeg(self, jpeg, question, system_prompt):
+    def _analyze_jpeg(
+        self,
+        jpeg,
+        question,
+        system_prompt,
+        max_tokens=700,
+    ):
         """Отправляет JPEG в Groq Vision и возвращает текст ответа."""
 
         encoded_image = base64.b64encode(jpeg).decode("ascii")
@@ -539,7 +545,7 @@ class PCAgent:
                 },
             ],
             "temperature": 0.1,
-            "max_completion_tokens": 700,
+            "max_completion_tokens": max(256, int(max_tokens or 700)),
             "stream": False,
         }
 
@@ -569,7 +575,31 @@ class PCAgent:
 
         return result
 
-    def analyze_screen(self, question):
+    def analyze_jpeg(
+        self,
+        jpeg,
+        question,
+        system_prompt,
+        max_tokens=1200,
+    ):
+        """Публичная обёртка для vision-запросов мини-ассистента."""
+
+        if not self.api_key:
+            return ""
+        return self._analyze_jpeg(
+            jpeg,
+            question,
+            system_prompt,
+            max_tokens=max_tokens,
+        )
+
+    def analyze_screen(
+        self,
+        question,
+        image=None,
+        region=None,
+        max_tokens=1200,
+    ):
         if not self.api_key:
             return "Не задан API-ключ Groq для анализа экрана."
 
@@ -577,7 +607,12 @@ class PCAgent:
         if not question:
             return "Уточните, что нужно найти на экране."
 
-        screenshot = pyautogui.screenshot()
+        if image is not None:
+            screenshot = image.copy()
+        elif region is not None:
+            screenshot = pyautogui.screenshot(region=region)
+        else:
+            screenshot = pyautogui.screenshot()
         screen_width, screen_height = screenshot.size
         screenshot.thumbnail((1600, 1200))
 
@@ -585,7 +620,7 @@ class PCAgent:
         screenshot.convert("RGB").save(
             image_buffer,
             format="JPEG",
-            quality=75,
+            quality=80,
             optimize=True,
         )
 
@@ -603,6 +638,7 @@ class PCAgent:
                 image_buffer.getvalue(),
                 question,
                 system_prompt,
+                max_tokens=max_tokens,
             )
         except Exception as error:
             return f"Не удалось проанализировать экран: {error}"

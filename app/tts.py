@@ -170,7 +170,7 @@ class TTS:
         self._process = None
         self._process_lock = threading.Lock()
         self._stop_event = threading.Event()
-        self._voice_failures = {}
+        self._voice_failures: dict[str, float] = {}
 
         device_info = (
             f", устройство: {output_device}" if output_device else ""

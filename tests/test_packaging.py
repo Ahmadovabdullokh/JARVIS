@@ -26,7 +26,7 @@ def test_version_comes_from_inno_define():
     inno = (ROOT / "packaging" / "jarvis.iss").read_text(encoding="utf-8")
 
     assert f'#define MyAppVersion "{version}"' in inno
-    assert module.version_tuple(version) == (1, 0, 0, 0)
+    assert module.version_tuple(version) == (1, 1, 0, 0)
 
 
 def test_heavy_scientific_packages_are_not_imported():

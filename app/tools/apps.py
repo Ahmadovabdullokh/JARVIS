@@ -155,7 +155,7 @@ def _launch_uninstaller(command):
     return subprocess.Popen(text)
 
 
-_APPX_EXE_CACHE = {}
+_APPX_EXE_CACHE: dict = {}
 
 
 def _appx_executable(name, timeout=30):

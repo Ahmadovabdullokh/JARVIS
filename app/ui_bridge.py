@@ -905,6 +905,102 @@ class UiBridge:
             "camera": get_camera_service().status(),
         }
 
+    # ------------------------------------------------------------------
+    # Мини-ассистент экрана
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _assistant():
+        from app.screen_assistant import get_screen_assistant
+
+        return get_screen_assistant()
+
+    def mini_bootstrap(self):
+        return self._assistant().bootstrap()
+
+    def mini_action(self, payload):
+        action = str(payload.get("action") or "").strip()
+        if not action:
+            raise ValueError("Не указано действие мини-ассистента.")
+        options = payload.get("options")
+        if not isinstance(options, dict):
+            options = {
+                key: value
+                for key, value in payload.items()
+                if key not in {"action", "options"}
+            }
+        return self._assistant().submit(action, options)
+
+    def mini_cancel(self, payload):
+        job_id = payload.get("job_id") or payload.get("id")
+        return self._assistant().cancel(str(job_id) if job_id else None)
+
+    def mini_state(self, payload):
+        return self._assistant().state()
+
+    def mini_events(self):
+        # Только события: без snapshot с камерой/телеметрией, чтобы
+        # опрос мини-окна каждые 450 мс был дешёвым.
+        with self._cursor_lock:
+            cursor = self._event_cursors.get("mini", 0)
+        latest = cursor
+        events = []
+        for seq, event_type, payload in drain_ui_events(cursor):
+            latest = max(latest, seq)
+            events.append(
+                {
+                    "type": event_type,
+                    "payload": _json_safe(payload),
+                    "ts": time.time(),
+                }
+            )
+        with self._cursor_lock:
+            self._event_cursors["mini"] = latest
+        return {"events": events}
+
+    def mini_result(self, payload):
+        job_id = payload.get("job_id") or payload.get("id")
+        return self._assistant().get_result(str(job_id) if job_id else None)
+
+    def mini_settings(self, payload):
+        updates = payload.get("settings")
+        if not isinstance(updates, dict):
+            updates = {
+                key: value
+                for key, value in payload.items()
+                if key != "settings"
+            }
+        settings = self._assistant().update_settings(updates)
+        return {"settings": settings}
+
+    def mini_speak(self, payload):
+        from app.main import speak_text_now
+
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            raise ValueError("Пустой текст для озвучки.")
+        return {"ok": speak_text_now(text)}
+
+    def mini_stop_agent(self):
+        from app.main import cancel_running_tasks, stop_speaking
+
+        return {
+            "cancelled": cancel_running_tasks(),
+            "speech_stopped": stop_speaking(),
+        }
+
+    def mini_copy(self, payload):
+        text = str(payload.get("text") or "")
+        if not text:
+            raise ValueError("Нечего копировать.")
+        try:
+            import pyperclip
+
+            pyperclip.copy(text)
+            return {"ok": True, "chars": len(text)}
+        except Exception as error:
+            raise ValueError(f"Не удалось скопировать: {error}") from error
+
     def handle(self, method, payload=None, consumer="default"):
         payload = payload if isinstance(payload, dict) else {}
         handlers = {
@@ -948,6 +1044,16 @@ class UiBridge:
                 payload
             ),
             "set_pointer": lambda: self.set_pointer(payload),
+            "mini_bootstrap": lambda: self.mini_bootstrap(),
+            "mini_action": lambda: self.mini_action(payload),
+            "mini_cancel": lambda: self.mini_cancel(payload),
+            "mini_state": lambda: self.mini_state(payload),
+            "mini_events": lambda: self.mini_events(),
+            "mini_result": lambda: self.mini_result(payload),
+            "mini_settings": lambda: self.mini_settings(payload),
+            "mini_speak": lambda: self.mini_speak(payload),
+            "mini_stop_agent": lambda: self.mini_stop_agent(),
+            "mini_copy": lambda: self.mini_copy(payload),
         }
         handler = handlers.get(str(method))
         if handler is None:

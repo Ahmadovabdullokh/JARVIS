@@ -6,6 +6,7 @@ config.example.json, мягкая валидация, атомарная зап�
 секции для остальных модулей.
 """
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -140,6 +141,43 @@ DEFAULT_CONFIG = {
         "request_timeout": 180,
         "session_history": 20,
     },
+    "screen_assistant": {
+        "enabled": True,
+        "show_on_start": False,
+        "hotkey": "<ctrl>+<alt>+s",
+        "hotkey_translate": "<ctrl>+<alt>+t",
+        "hotkey_explain": "<ctrl>+<alt>+e",
+        "hotkey_page": "<ctrl>+<alt>+p",
+        "width": 420,
+        "height": 620,
+        "button_size": 64,
+        "opacity": 1.0,
+        "always_on_top": True,
+        "remember_position": True,
+        "hide_on_fullscreen": True,
+        "target_language": "ru",
+        "ocr_languages": "rus+eng",
+        "tesseract_path": "",
+        "translate_engine": "auto",
+        "explain_engine": "auto",
+        "max_screenshot_side": 1600,
+        "screenshot_quality": 80,
+        "cache_ttl_seconds": 604800,
+        "agent_actions": True,
+        "page": {
+            "allow_clipboard": True,
+            "uia_timeout_seconds": 3.0,
+            "max_chars": 200000,
+            "chunk_chars": 3000,
+            "fetch_public_url": True,
+            "playwright": "auto",
+        },
+        "privacy": {
+            "cloud_vision": True,
+            "store_screenshots": False,
+            "store_results": False,
+        },
+    },
 }
 
 
@@ -148,7 +186,7 @@ def _as_dict(value):
 
 
 _KEYRING_SERVICE = "jarvis"
-_KEYRING_CACHE = {}
+_KEYRING_CACHE: dict[str, str] = {}
 
 
 def _keyring_secret(name):
@@ -289,6 +327,46 @@ def apply_profile(config, name):
     return merged
 
 
+def get_screen_assistant_config(config):
+    """Возвращает секцию screen_assistant с дефолтами."""
+
+    base = copy.deepcopy(DEFAULT_CONFIG["screen_assistant"])
+    override = _as_dict(_as_dict(config).get("screen_assistant"))
+    merged = _deep_merge(base, override)
+    merged["width"] = max(360, int(merged.get("width", 420)))
+    merged["height"] = max(480, int(merged.get("height", 620)))
+    merged["button_size"] = max(40, min(96, int(merged.get("button_size", 64))))
+    merged["opacity"] = max(0.35, min(1.0, float(merged.get("opacity", 1.0))))
+    merged["max_screenshot_side"] = max(
+        640, int(merged.get("max_screenshot_side", 1600))
+    )
+    merged["screenshot_quality"] = max(
+        30, min(95, int(merged.get("screenshot_quality", 80)))
+    )
+    page = _as_dict(merged.get("page"))
+    page["max_chars"] = max(5000, int(page.get("max_chars", 200000)))
+    page["chunk_chars"] = max(800, int(page.get("chunk_chars", 3000)))
+    page["uia_timeout_seconds"] = max(
+        0.5, float(page.get("uia_timeout_seconds", 3.0))
+    )
+    merged["page"] = page
+    merged["privacy"] = _as_dict(merged.get("privacy"))
+    return merged
+
+
+def save_screen_assistant_config(updates):
+    """Сохраняет только известные ключи screen_assistant."""
+
+    config = read_config_file()
+    if not config:
+        config = {}
+    section = _as_dict(config.get("screen_assistant"))
+    section = _deep_merge(section, _as_dict(updates))
+    config["screen_assistant"] = section
+    save_config(config)
+    return get_screen_assistant_config(config)
+
+
 def validate_config(config):
     """Мягкая проверка типов и диапазонов. Возвращает список замечаний."""
 
@@ -359,6 +437,46 @@ def validate_config(config):
     for key in ("enabled_categories", "disabled_tools"):
         if key in tools and not isinstance(tools.get(key), list):
             warnings.append(f"tools.{key}: ожидался список.")
+
+    assistant = _as_dict(config.get("screen_assistant"))
+    for key in (
+        "enabled",
+        "show_on_start",
+        "always_on_top",
+        "remember_position",
+        "hide_on_fullscreen",
+        "agent_actions",
+    ):
+        if key in assistant and not isinstance(assistant.get(key), bool):
+            warnings.append(
+                f"screen_assistant.{key}: ожидался bool."
+            )
+    for key in ("width", "height", "button_size"):
+        if key in assistant and (
+            not isinstance(assistant.get(key), int)
+            or isinstance(assistant.get(key), bool)
+        ):
+            warnings.append(
+                f"screen_assistant.{key}: ожидалось целое число."
+            )
+    if "opacity" in assistant:
+        try:
+            float(assistant.get("opacity"))
+        except (TypeError, ValueError):
+            warnings.append(
+                "screen_assistant.opacity: ожидалось число 0..1."
+            )
+    for key in ("hotkey", "hotkey_translate", "hotkey_explain", "hotkey_page"):
+        if key in assistant and not isinstance(assistant.get(key), str):
+            warnings.append(
+                f"screen_assistant.{key}: ожидалась строка."
+            )
+    if "page" in assistant and not isinstance(assistant.get("page"), dict):
+        warnings.append("screen_assistant.page: ожидался объект.")
+    if "privacy" in assistant and not isinstance(
+        assistant.get("privacy"), dict
+    ):
+        warnings.append("screen_assistant.privacy: ожидался объект.")
 
     return warnings
 
