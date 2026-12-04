@@ -223,7 +223,7 @@
     },
     "screen_assistant": {
         "enabled": true,
-        "show_on_start": false,
+        "show_on_start": true,
         "hotkey": "<ctrl>+<alt>+s",
         "hotkey_translate": "<ctrl>+<alt>+t",
         "hotkey_explain": "<ctrl>+<alt>+e",

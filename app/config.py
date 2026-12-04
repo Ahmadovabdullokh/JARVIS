@@ -143,7 +143,7 @@ DEFAULT_CONFIG = {
     },
     "screen_assistant": {
         "enabled": True,
-        "show_on_start": False,
+        "show_on_start": True,
         "hotkey": "<ctrl>+<alt>+s",
         "hotkey_translate": "<ctrl>+<alt>+t",
         "hotkey_explain": "<ctrl>+<alt>+e",
