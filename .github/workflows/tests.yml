@@ -47,7 +47,8 @@ jobs:
         continue-on-error: true
       - name: Run tests with coverage
         run: >
-          .\.venv\Scripts\python.exe -m pytest tests -q
+          .\.venv\Scripts\python.exe -m pytest tests -v
+          --timeout=120 --timeout-method=thread
           --cov=app --cov-report=term-missing --cov-report=xml
           --cov-fail-under=50
       - name: Upload coverage
