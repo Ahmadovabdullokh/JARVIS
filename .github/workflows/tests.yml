@@ -46,6 +46,8 @@ jobs:
         run: .\.venv\Scripts\python.exe -m mypy app
         continue-on-error: true
       - name: Run tests with coverage
+        env:
+          JARVIS_TEST_DEADLINE: "300"
         run: >
           .\.venv\Scripts\python.exe -m pytest tests -v
           --timeout=120 --timeout-method=thread
