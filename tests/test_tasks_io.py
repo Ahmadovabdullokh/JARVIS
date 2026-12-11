@@ -30,7 +30,21 @@ def count_writes(manager):
 
 
 def disk_tasks(manager):
-    return json.loads(manager.path.read_text(encoding="utf-8"))
+    """Читает tasks.json, переживая кратковременную блокировку при replace.
+
+    ``TaskManager._write`` пишет во временный файл и делает os.replace.
+    На Windows в момент замены файл на мгновение недоступен для чтения,
+    поэтому фоновый таймер может дать PermissionError.
+    """
+
+    last_error = None
+    for _ in range(10):
+        try:
+            return json.loads(manager.path.read_text(encoding="utf-8"))
+        except (PermissionError, FileNotFoundError, json.JSONDecodeError) as error:
+            last_error = error
+            time.sleep(0.02)
+    raise last_error
 
 
 def test_steps_are_batched_between_flushes(manager):
