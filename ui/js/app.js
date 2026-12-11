@@ -228,6 +228,7 @@
     openAudit: byId("open-audit"),
     runDoctor: byId("run-doctor"),
     pairingShow: byId("pairing-show"),
+    pairingStop: byId("pairing-stop"),
     pairingBox: byId("pairing-box"),
     pairingQr: byId("pairing-qr"),
     pairingLink: byId("pairing-link"),
@@ -346,7 +347,7 @@
 
   function pollDelay() {
     if (typeof document !== "undefined" && document.hidden) {
-      return 1000;
+      return 2000;
     }
     if (/^https?:$/.test(window.location.protocol)) {
       return 500;
@@ -851,6 +852,9 @@
     if (persist !== false) {
       try {
         localStorage.setItem("jarvis.lite", active ? "1" : "0");
+        // Отдельный ключ: только он означает осознанный выбор
+        // пользователя. Без него low-профиль включает lite сам.
+        localStorage.setItem("jarvis.lite.user", active ? "1" : "0");
       } catch (error) {
         /* storage is optional */
       }
@@ -874,9 +878,11 @@
 
   function applyProfileDefaults() {
     // Сервер сообщает tier из app/performance.py. Явный выбор
-    // пользователя в localStorage всегда главнее.
+    // пользователя (jarvis.lite.user) всегда главнее. Старый ключ
+    // jarvis.lite без маркера мог быть записан автоинициализацией,
+    // поэтому на low-профиле его игнорируем.
     const low = profileIsLow();
-    if (!hasPref("jarvis.lite")) {
+    if (!hasPref("jarvis.lite.user")) {
       applyPerfLite(low, false);
     }
     if (!hasPref("jarvis.camera.background")) {
@@ -888,11 +894,18 @@
   function initPerfLite() {
     let enabled = false;
     try {
-      enabled = localStorage.getItem("jarvis.lite") === "1";
+      const explicit = localStorage.getItem("jarvis.lite.user");
+      if (explicit !== null) {
+        enabled = explicit === "1";
+      } else {
+        // Не сохраняем это значение: иначе bootstrap решит, что
+        // пользователь уже выбрал режим, и не включит lite на low.
+        enabled = localStorage.getItem("jarvis.lite") === "1";
+      }
     } catch (error) {
       enabled = false;
     }
-    applyPerfLite(enabled);
+    applyPerfLite(enabled, false);
   }
 
   function readPref(key, fallback) {
@@ -1898,16 +1911,27 @@
   }
 
   function drawCameraOverlay() {
-    window.requestAnimationFrame(drawCameraOverlay);
     const canvas = els.cameraOverlay;
     if (!canvas) return;
+    if (document.hidden) {
+      // Свёрнутый HUD не должен крутить 60 пустых кадров в секунду.
+      setTimeout(drawCameraOverlay, 1000);
+      return;
+    }
     const visible = state.page === "camera" &&
       cameraRunning() &&
       els.cameraStream &&
       !els.cameraStream.hidden;
+    if (!visible) {
+      // Камера выключена или открыта другая страница — проверяем
+      // состояние дважды в секунду вместо постоянного rAF.
+      setTimeout(drawCameraOverlay, 500);
+      return;
+    }
+    window.requestAnimationFrame(drawCameraOverlay);
     const width = canvas.clientWidth;
     const height = canvas.clientHeight;
-    if (!visible || !width || !height) return;
+    if (!width || !height) return;
     const dpr = window.devicePixelRatio || 1;
     const pixelWidth = Math.round(width * dpr);
     const pixelHeight = Math.round(height * dpr);
@@ -2816,6 +2840,15 @@
     els.pairingShow.disabled = true;
     els.pairingShow.textContent = "Готовлю QR…";
     try {
+      // Remote/tunnel больше не поднимаются на старте: запускаем
+      // их только когда пользователь реально показывает QR.
+      // В режиме launcher_remote сервер уже работает, а менеджера
+      // может не быть — тогда просто переходим к get_pairing.
+      try {
+        await Api.rpc("remote_start", { tunnel: true });
+      } catch (error) {
+        /* сервер мог быть поднят другим режимом запуска */
+      }
       const data = await Api.rpc("get_pairing");
       els.pairingBox.classList.remove("hidden");
       if (data.qr) {
@@ -3261,6 +3294,22 @@
     els.runDoctor.addEventListener("click", runDoctor);
     if (els.pairingShow) {
       els.pairingShow.addEventListener("click", showPairing);
+    }
+    if (els.pairingStop) {
+      els.pairingStop.addEventListener("click", async function () {
+        els.pairingStop.disabled = true;
+        try {
+          await Api.rpc("remote_stop");
+          if (els.pairingBox) {
+            els.pairingBox.classList.add("hidden");
+          }
+          toast("Удалённый доступ остановлен.", "success");
+        } catch (error) {
+          toast(error.message, "error");
+        } finally {
+          els.pairingStop.disabled = false;
+        }
+      });
     }
     if (els.pairingLink) {
       els.pairingLink.addEventListener("click", function () {

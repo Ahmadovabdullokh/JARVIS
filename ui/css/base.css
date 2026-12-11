@@ -407,6 +407,28 @@ body.perf-lite * {
   backdrop-filter: none !important;
 }
 
+/* Крупные размытые тени — самая дорогая часть отрисовки панелей.
+   Внутренние inset-рамки оставляем: они почти бесплатны. */
+body.perf-lite .app-shell,
+body.perf-lite .titlebar,
+body.perf-lite .context-panel,
+body.perf-lite .settings-card,
+body.perf-lite .modal-card,
+body.perf-lite .toast,
+body.perf-lite .boot-splash {
+  box-shadow: none !important;
+}
+
+/* Большие радиальные градиенты на весь экран — лишний слой
+   композитинга для слабого iGPU. */
+body.perf-lite {
+  background: #0a0405;
+}
+
+body.perf-lite::before {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   body::before,
   .embers span,

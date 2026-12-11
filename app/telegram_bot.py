@@ -258,6 +258,9 @@ def _handle_update(update):
 def _loop(token):
     offset = _load_offset()
     url = f"https://api.telegram.org/bot{token}/getUpdates"
+    # Без backoff мёртвый прокси превращает long polling в шторм
+    # запросов и записей в лог. 5 → 10 → 20 → 60 секунд.
+    retry_delay = 5.0
     while not _stop.is_set():
         try:
             response = requests.get(
@@ -275,15 +278,18 @@ def _loop(token):
                 f"[TELEGRAM] getUpdates: "
                 f"{type(error).__name__}: {error}"
             )
-            _stop.wait(5)
+            _stop.wait(retry_delay)
+            retry_delay = min(60.0, retry_delay * 2.0)
             continue
 
         if not data.get("ok"):
             description = str(data.get("description") or "")
             log.info("[TELEGRAM] getUpdates отклонён: %s", description)
-            _stop.wait(10)
+            _stop.wait(retry_delay)
+            retry_delay = min(60.0, retry_delay * 2.0)
             continue
 
+        retry_delay = 5.0
         for update in data.get("result") or []:
             offset = max(offset, int(update.get("update_id", 0)) + 1)
             _save_offset(offset)

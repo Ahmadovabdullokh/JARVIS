@@ -36,3 +36,4 @@ tools/tesseract/tessdata/
 
 # Local debug screenshots
 screen_*.png
+coverage.xml

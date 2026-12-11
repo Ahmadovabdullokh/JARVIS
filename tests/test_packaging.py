@@ -7,6 +7,7 @@ import wave
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from app.tools import media
 from app.tools.base import ToolRegistry
@@ -59,6 +60,10 @@ def test_requirements_do_not_pull_heavy_science_stack():
         )
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("mediapipe") is None,
+    reason="mediapipe — опциональная зависимость (см. scripts/install.ps1)",
+)
 def test_mediapipe_works_without_matplotlib():
     code = (
         "from app.gestures import _stub_matplotlib\n"

@@ -330,6 +330,34 @@ def _pid_alive(pid):
         return False
 
 
+def _pid_is_cloudflared(pid):
+    """Проверяет, что PID принадлежит именно cloudflared.
+
+    Windows переиспользует PID: после падения старого туннеля
+    ``_pid_alive`` может вернуть True для совсем другого процесса,
+    и JARVIS решит, что туннель уже запущен.
+    """
+
+    if not _pid_alive(pid):
+        return False
+    try:
+        import psutil
+
+        process = psutil.Process(int(pid))
+        name = str(process.name() or "").lower()
+        if name != "cloudflared.exe":
+            return False
+        executable = str(process.exe() or "").lower()
+        expected = str(find_cloudflared() or "").lower()
+        if expected and executable and executable != expected:
+            # Другой cloudflared (например, из другого проекта) —
+            # не трогаем чужой процесс.
+            return False
+        return True
+    except Exception:
+        return False
+
+
 def _read_pid():
     try:
         return int(PID_FILE.read_text(encoding="utf-8").strip())
@@ -352,6 +380,28 @@ def _clear_pid():
         pass
 
 
+def kill_tracked_tunnel():
+    """Аварийно убивает cloudflared из PID-файла (watchdog выхода)."""
+
+    pid = _read_pid()
+    if not _pid_is_cloudflared(pid):
+        _clear_pid()
+        return False
+    try:
+        import psutil
+
+        process = psutil.Process(int(pid))
+        process.terminate()
+        try:
+            process.wait(timeout=3.0)
+        except Exception:
+            process.kill()
+    except Exception:
+        pass
+    _clear_pid()
+    return True
+
+
 class TunnelManager:
     """Держит cloudflared и heartbeat rendezvous, пока работает JARVIS."""
 
@@ -364,9 +414,9 @@ class TunnelManager:
         self._reader_thread = None
         self._verify_thread = None
 
-    def start(self):
+    def start(self, force=False):
         remote = _remote_section()
-        auto = bool(remote.get("auto_tunnel", False))
+        auto = bool(force or remote.get("auto_tunnel", False))
         public = _clean_url(remote.get("public_url"))
         rendezvous_on, _base, _topic = rendezvous_settings(create=True)
 
@@ -382,7 +432,7 @@ class TunnelManager:
             return None
 
         running_pid = _read_pid()
-        if running_pid and _pid_alive(running_pid):
+        if running_pid and _pid_is_cloudflared(running_pid):
             existing = read_tunnel_url() or public
             if existing:
                 self._url = existing
@@ -398,6 +448,10 @@ class TunnelManager:
                     running_pid,
                 )
             return self
+        if running_pid:
+            # PID-файл остался от прошлого запуска, а процесс уже
+            # другой или мёртв — начинаем с чистого листа.
+            _clear_pid()
 
         name = str(remote.get("tunnel_name") or "").strip()
         if not name and public:
@@ -595,12 +649,17 @@ class TunnelManager:
         log.info("[TUNNEL] Остановлен.")
 
 
-def start_auto_tunnel():
-    """Создаёт и запускает менеджер; None, если автоподъём не нужен."""
+def start_auto_tunnel(force=False):
+    """Создаёт и запускает менеджер; None, если автоподъём не нужен.
+
+    ``force=True`` поднимает туннель даже при
+    ``remote.auto_tunnel=false`` — используется кнопкой «Показать QR»
+    и явным запуском удалённого доступа.
+    """
 
     manager = TunnelManager()
     try:
-        return manager.start()
+        return manager.start(force=force)
     except Exception as error:
         log.info(
             "[TUNNEL] Не удалось запустить: %s: %s",

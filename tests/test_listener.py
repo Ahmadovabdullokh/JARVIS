@@ -177,6 +177,16 @@ class MeterStreamTests(unittest.TestCase):
         self.assertEqual(streams[0].stopped, 1)
         self.assertEqual(streams[0].closed, 1)
 
+    def test_capture_stream_is_reused_between_record_calls(self):
+        streams = []
+        listener = self.make_listener(streams)
+
+        first = listener._ensure_capture_stream()
+        second = listener._ensure_capture_stream()
+
+        self.assertIs(first, second)
+        self.assertEqual(len(streams), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

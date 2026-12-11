@@ -28,7 +28,7 @@ def _start_tunnel():
     try:
         from app.tunnel import start_auto_tunnel
 
-        manager = start_auto_tunnel()
+        manager = start_auto_tunnel(force=True)
         if manager is not None:
             log.info("[TUNNEL] Автоподъём туннеля активен.")
         return manager

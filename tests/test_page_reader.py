@@ -42,11 +42,15 @@ def test_usable_url_rejects_internal_pages():
     assert not page_reader.is_usable_url("")
 
 
-def _patch_window(monkeypatch, title="Статья - Google Chrome"):
+def _patch_window(
+    monkeypatch,
+    title="Статья - Google Chrome",
+    process="chrome.exe",
+):
     meta = {
         "hwnd": 42,
         "title": title,
-        "process": "chrome.exe",
+        "process": process,
         "pid": 100,
     }
     monkeypatch.setattr(page_reader, "window_meta", lambda hwnd: dict(meta))
@@ -125,7 +129,10 @@ def test_read_page_falls_back_to_fetch(monkeypatch):
 
 
 def test_read_page_reports_friendly_error(monkeypatch):
-    _patch_window(monkeypatch, title="Блокнот")
+    _patch_window(monkeypatch, title="Блокнот", process="notepad.exe")
+    monkeypatch.setattr(
+        page_reader, "_url_from_uia", lambda hwnd, timeout=2.0: ""
+    )
     monkeypatch.setattr(
         page_reader, "_text_from_uia", lambda hwnd, timeout=2.5: ""
     )
@@ -133,6 +140,12 @@ def test_read_page_reports_friendly_error(monkeypatch):
         page_reader,
         "_text_from_clipboard",
         lambda hwnd, timeout=4.0: "",
+    )
+    # Никаких реальных запросов: тест должен быть полностью офлайн.
+    monkeypatch.setattr(
+        page_reader,
+        "_text_from_fetch",
+        lambda url, max_chars=200000, timeout=15.0: "",
     )
     result = page_reader.read_page(hwnd=42)
     assert result["ok"] is False

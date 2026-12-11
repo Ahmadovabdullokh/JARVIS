@@ -19,6 +19,10 @@ hiddenimports += [
     "pythoncom",
     "win32gui",
     "win32con",
+    "win32api",
+    "win32event",
+    "win32process",
+    "psutil",
     "mediapipe",
     "mediapipe.tasks",
     "mediapipe.tasks.python",
@@ -33,6 +37,7 @@ datas = [
     ("plugins", "plugins"),
     ("models/hand_landmarker.task", "models"),
     ("tools/cloudflared.exe", "tools"),
+    ("packaging/webview2-netcore", "packaging/webview2-netcore"),
 ]
 datas += collect_data_files("imageio_ffmpeg")
 datas += collect_data_files("webview")
