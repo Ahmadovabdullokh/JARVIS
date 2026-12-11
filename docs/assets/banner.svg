@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="300" viewBox="0 0 1280 300" role="img" aria-label="J.A.R.V.I.S. — voice assistant for Windows">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#04070c"/>
+      <stop offset="0.55" stop-color="#06111b"/>
+      <stop offset="1" stop-color="#081c28"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#5ee7ff" stop-opacity="0.55"/>
+      <stop offset="0.45" stop-color="#18b8e0" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#0a6a86" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7ff3ff"/>
+      <stop offset="0.5" stop-color="#1ec8ec"/>
+      <stop offset="1" stop-color="#0a5a78"/>
+    </linearGradient>
+    <linearGradient id="core" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.5" stop-color="#b9f4ff"/>
+      <stop offset="1" stop-color="#27c9ef"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#26d4ff"/>
+      <stop offset="1" stop-color="#26d4ff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="soft" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="14"/>
+    </filter>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1d7f99" stroke-width="0.6" opacity="0.16"/>
+    </pattern>
+  </defs>
+
+  <rect width="1280" height="300" fill="url(#bg)"/>
+  <rect width="1280" height="300" fill="url(#grid)"/>
+  <rect x="0" y="0" width="1280" height="1" fill="#1f6d83" opacity="0.5"/>
+  <rect x="0" y="299" width="1280" height="1" fill="#1f6d83" opacity="0.5"/>
+  <rect x="0" y="0" width="420" height="300" fill="#0a2433" opacity="0.45"/>
+
+  <g transform="translate(170 150)">
+    <circle r="140" fill="url(#glow)" filter="url(#soft)"/>
+    <circle r="112" fill="none" stroke="url(#ring)" stroke-width="1.4" opacity="0.35"/>
+    <circle r="94" fill="none" stroke="url(#ring)" stroke-width="2" opacity="0.7"/>
+    <circle r="74" fill="none" stroke="#4be1ff" stroke-width="1" opacity="0.45" stroke-dasharray="3 7"/>
+    <circle r="58" fill="none" stroke="url(#ring)" stroke-width="7" opacity="0.9"/>
+    <circle r="46" fill="url(#core)" opacity="0.95"/>
+    <circle r="46" fill="none" stroke="#e8fdff" stroke-width="1.5" opacity="0.8"/>
+    <path d="M0 -30 L27 18 L-27 18 Z" fill="none" stroke="#073241" stroke-width="4" opacity="0.85"/>
+    <path d="M0 -30 L27 18 L-27 18 Z" fill="none" stroke="#dffbff" stroke-width="1.6" opacity="0.7"/>
+    <g fill="#7ff3ff">
+      <circle cx="0" cy="-94" r="3.2"/>
+      <circle cx="66" cy="-66" r="2.6"/>
+      <circle cx="94" cy="0" r="3.2"/>
+      <circle cx="66" cy="66" r="2.6"/>
+      <circle cx="0" cy="94" r="3.2"/>
+      <circle cx="-66" cy="66" r="2.6"/>
+      <circle cx="-94" cy="0" r="3.2"/>
+      <circle cx="-66" cy="-66" r="2.6"/>
+    </g>
+  </g>
+
+  <g font-family="Segoe UI, Arial, Helvetica, sans-serif">
+    <text x="330" y="112" font-size="64" font-weight="700" letter-spacing="7" fill="#ffffff">J.A.R.V.I.S.</text>
+    <rect x="334" y="130" width="300" height="2" fill="url(#accent)"/>
+    <text x="334" y="160" font-size="17" letter-spacing="2.4" fill="#7fd8ee">JUST A RATHER VERY INTELLIGENT SYSTEM</text>
+    <text x="334" y="199" font-size="21" fill="#dceef5">Голосовой ассистент и агент для Windows</text>
+    <text x="334" y="226" font-size="15" fill="#8ba4b5">Голос · управление ПК · кодинг-агент · мини-ассистент экрана · жесты · мобильный доступ</text>
+
+    <g font-size="14">
+      <rect x="334" y="250" width="112" height="30" rx="15" fill="#0b2a38" stroke="#1c748c"/>
+      <text x="390" y="270" text-anchor="middle" fill="#8fe9fa">DeepSeek</text>
+      <rect x="458" y="250" width="132" height="30" rx="15" fill="#0b2a38" stroke="#1c748c"/>
+      <text x="524" y="270" text-anchor="middle" fill="#8fe9fa">Groq Whisper</text>
+      <rect x="602" y="250" width="116" height="30" rx="15" fill="#0b2a38" stroke="#1c748c"/>
+      <text x="660" y="270" text-anchor="middle" fill="#8fe9fa">WebView2</text>
+      <rect x="730" y="250" width="146" height="30" rx="15" fill="#0b2a38" stroke="#1c748c"/>
+      <text x="803" y="270" text-anchor="middle" fill="#8fe9fa">448 инструментов</text>
+    </g>
+  </g>
+
+  <g opacity="0.5">
+    <circle cx="1120" cy="86" r="2" fill="#3fd9ff"/>
+    <circle cx="1178" cy="180" r="2" fill="#3fd9ff"/>
+    <circle cx="1060" cy="220" r="2" fill="#3fd9ff"/>
+    <path d="M1000 60 H1230 M1000 84 H1180 M1000 108 H1210" stroke="#1a657a" stroke-width="1"/>
+  </g>
+</svg>
