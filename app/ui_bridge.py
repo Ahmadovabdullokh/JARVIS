@@ -97,11 +97,17 @@ class UiBridge:
         self._started_at = time.monotonic()
         self._event_cursors = {}
         self._remote_url = ""
+        self._remote_manager = None
 
     def attach_remote(self, server):
         """Запоминает адрес remote-сервера для абсолютных ссылок HUD."""
 
         self._remote_url = str(getattr(server, "url", "") or "")
+
+    def attach_remote_manager(self, manager):
+        """Подключает ленивый запуск remote/tunnel по кнопке."""
+
+        self._remote_manager = manager
 
     def start(self, start_backend=True):
         with self._lock:
@@ -144,7 +150,9 @@ class UiBridge:
             camera = get_camera_service()
             if camera_config.get("enabled") and not camera.is_running():
                 camera.start(camera_config)
-            if gesture_config.get("enabled"):
+            # Жесты без камеры не работают: не поднимаем сервис и не
+            # пишем ошибку «Сначала включите камеру» на каждом старте.
+            if gesture_config.get("enabled") and camera.is_running():
                 get_gesture_service().start(gesture_config)
         except Exception as error:
             log.info(
@@ -210,6 +218,27 @@ class UiBridge:
             stop_assistant()
         except Exception:
             pass
+        # Backend может быть занят сетевым вызовом и не успеть дойти
+        # до своего finally. Останавливаем фоновые службы явно.
+        try:
+            from app.scheduler import get_scheduler
+
+            get_scheduler().stop()
+        except Exception:
+            pass
+        try:
+            from app import telegram_bot
+
+            telegram_bot.stop()
+        except Exception:
+            pass
+        thread = self._backend_thread
+        if (
+            thread is not None
+            and thread.is_alive()
+            and thread is not threading.current_thread()
+        ):
+            thread.join(timeout=2.0)
 
     def _snapshot(self, force=False):
         now = time.monotonic()
@@ -698,6 +727,31 @@ class UiBridge:
             raise ValueError(f"Неизвестное действие: {action}")
         return self.get_scheduler()
 
+    def remote_start(self, payload=None):
+        """Поднимает remote-сервер и (по умолчанию) туннель."""
+
+        manager = self._remote_manager
+        if manager is None:
+            raise ValueError("Удалённый доступ недоступен в этом режиме.")
+        payload = payload if isinstance(payload, dict) else {}
+        with_tunnel = payload.get("tunnel", True)
+        return manager.start(with_tunnel=bool(with_tunnel))
+
+    def remote_stop(self):
+        """Останавливает remote-сервер и туннель."""
+
+        manager = self._remote_manager
+        if manager is None:
+            raise ValueError("Удалённый доступ недоступен в этом режиме.")
+        manager.stop()
+        return manager.status()
+
+    def remote_status(self):
+        manager = self._remote_manager
+        if manager is None:
+            return {"running": False, "tunnel": False}
+        return manager.status()
+
     def get_pairing(self, consumer="default"):
         """Ссылка и QR для подключения телефона (только локально).
 
@@ -707,6 +761,11 @@ class UiBridge:
 
         if consumer == "remote":
             raise ValueError("QR-код подключения доступен только на ПК.")
+        # QR без запущенного сервера ведёт в никуда. Поднимаем
+        # remote/tunnel только в момент, когда телефон реально нужен.
+        manager = self._remote_manager
+        if manager is not None:
+            manager.ensure_started(with_tunnel=True)
         from app import pairing
 
         return pairing.pairing_payload(ensure_topic=True)
@@ -916,7 +975,10 @@ class UiBridge:
         return get_screen_assistant()
 
     def mini_bootstrap(self):
-        return self._assistant().bootstrap()
+        data = self._assistant().bootstrap()
+        # Мини-окно само решает, включать ли тяжёлые анимации.
+        data["performance"] = performance.bootstrap_payload()
+        return data
 
     def mini_action(self, payload):
         action = str(payload.get("action") or "").strip()
@@ -1031,6 +1093,9 @@ class UiBridge:
             "get_camera_stream_url": lambda: self.get_camera_stream_url(),
             "get_scheduler": lambda: self.get_scheduler(),
             "scheduler_action": lambda: self.scheduler_action(payload),
+            "remote_start": lambda: self.remote_start(payload),
+            "remote_stop": lambda: self.remote_stop(),
+            "remote_status": lambda: self.remote_status(),
             "get_pairing": lambda: self.get_pairing(consumer),
             "camera_look": lambda: self.camera_look(payload),
             "set_camera": lambda: self.set_camera(payload),

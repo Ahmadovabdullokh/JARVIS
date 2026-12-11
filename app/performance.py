@@ -220,7 +220,9 @@ def overlay_fps(default=12):
 
 
 def poll_interval_ms(default=150):
-    return 250 if is_low() else default
+    # На двухъядерном ноутбуке 4 RPC/с заметно дороже, чем 2/с:
+    # HUD остаётся отзывчивым, но COM-переходы JS↔Python реже.
+    return 500 if is_low() else default
 
 
 def bootstrap_payload():

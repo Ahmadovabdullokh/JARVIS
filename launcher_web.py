@@ -57,7 +57,10 @@ def _find_hwnd(timeout=5.0, title_contains=None):
         found = []
 
         def _cb(hwnd, _param, _found=found):
-            if not win32gui.IsWindowVisible(hwnd):
+            # Скрытые окна тоже нужны: HUD можно спрятать в трей,
+            # а mini создаётся hidden и инициализируется из фонового
+            # потока. Фильтруем только по PID и заголовку.
+            if not win32gui.IsWindow(hwnd):
                 return
             _, window_pid = win32process.GetWindowThreadProcessId(hwnd)
             if window_pid != pid:
@@ -76,9 +79,83 @@ def _find_hwnd(timeout=5.0, title_contains=None):
     return 0
 
 
+def _find_any_hwnd(title_contains=None, timeout=1.0):
+    """Ищет окно любого процесса по заголовку (для second-instance)."""
+
+    import win32gui
+
+    needle = str(title_contains or "").strip().lower()
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        found = []
+
+        def _cb(hwnd, _param, _found=found):
+            if not win32gui.IsWindow(hwnd):
+                return
+            title = str(win32gui.GetWindowText(hwnd) or "").strip()
+            if not title:
+                return
+            if needle and needle not in title.lower():
+                return
+            _found.append(hwnd)
+
+        win32gui.EnumWindows(_cb, None)
+        if found:
+            return found[0]
+        time.sleep(0.05)
+    return 0
+
+
+def _activate_existing_instance():
+    """Показывает уже запущенный JARVIS вместо второго экземпляра."""
+
+    import win32con
+    import win32gui
+
+    for title in (MAIN_TITLE, MINI_TITLE):
+        hwnd = _find_any_hwnd(title, timeout=1.0)
+        if not hwnd:
+            continue
+        try:
+            if win32gui.IsIconic(hwnd):
+                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+            else:
+                win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+        except Exception:
+            pass
+        # SetForegroundWindow может быть запрещён политикой Windows,
+        # но окно уже показано — второй экземпляр всё равно не нужен.
+        try:
+            win32gui.BringWindowToTop(hwnd)
+        except Exception:
+            pass
+        try:
+            win32gui.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+        return True
+    return False
+
+
 MAIN_TITLE = "J.A.R.V.I.S."
 MINI_TITLE = "JARVIS MINI"
 MINI_STATE_FILE = "mini_assistant.json"
+
+
+def _mini_hotkey_map(settings):
+    """Горячие клавиши мини-ассистента из настроек."""
+
+    mapping = {}
+    for key, action in (
+        ("hotkey", "toggle"),
+        ("hotkey_translate", "translate_screen"),
+        ("hotkey_explain", "explain_screen"),
+        ("hotkey_page", "read_page"),
+    ):
+        value = str((settings or {}).get(key) or "").strip()
+        if value:
+            mapping[value] = action
+    return mapping
 
 
 class JarvisBridgeApi:
@@ -107,6 +184,9 @@ class JarvisBridgeApi:
         self._services_started = False
         self._quitting = False
         self._controller = None
+        self._mini_manager = None
+        self._on_quit = None
+        self._quit_timer = None
 
     def _attach_window(self, window):
         self._window = window
@@ -114,6 +194,11 @@ class JarvisBridgeApi:
             window.events.loaded += self._on_loaded
         except Exception:
             pass
+        if self._is_main:
+            try:
+                window.events.closed += self._on_main_closed
+            except Exception:
+                pass
 
     def _on_loaded(self):
         if not self._is_main:
@@ -121,12 +206,17 @@ class JarvisBridgeApi:
                 self._controller.initialize()
             return
         self._start_runtime()
-        if self._controller is not None:
+        # Мини-окно теперь не создаётся на старте. Здесь только
+        # регистрируем горячие клавиши; само окно появится при
+        # первом Ctrl+Alt+S / действии из трея.
+        manager = self._mini_manager
+        if manager is not None:
             try:
-                self._controller.initialize()
+                manager.start()
             except Exception as error:
                 log.info(
-                    f"[MINI] initialize из главного окна: {error}"
+                    f"[MINI] Не удалось включить горячие клавиши: "
+                    f"{type(error).__name__}: {error}"
                 )
         threading.Thread(
             target=self._place_window,
@@ -243,6 +333,15 @@ class JarvisBridgeApi:
             )
         return text
 
+    def _mini_target(self):
+        """Менеджер (пересоздаёт окно) или уже готовый контроллер."""
+
+        if self._mini_manager is not None:
+            return self._mini_manager
+        if self._controller is not None:
+            return self._controller
+        raise ValueError("Мини-ассистент недоступен.")
+
     def _handle_request(self, data):
         request_id = data.get("id")
         method = str(data.get("method", ""))
@@ -255,13 +354,9 @@ class JarvisBridgeApi:
             if method == "window_action":
                 result = self._window_action(payload)
             elif method == "mini_window":
-                if self._controller is None:
-                    raise ValueError("Мини-ассистент недоступен.")
-                result = self._controller.handle_action(payload)
+                result = self._mini_target().handle_action(payload)
             elif method == "mini_open_main":
-                if self._controller is None:
-                    raise ValueError("Мини-ассистент недоступен.")
-                result = self._controller.show_main()
+                result = self._mini_target().show_main()
             else:
                 result = self._bridge.handle(
                     method, payload, consumer=self._consumer
@@ -332,17 +427,83 @@ class JarvisBridgeApi:
             win32gui.SetForegroundWindow(hwnd)
         return {"shown": True}
 
+    def _on_main_closed(self):
+        if self._quitting:
+            return
+        log.info("[WEB LAUNCHER] Главное окно закрыто; завершаю JARVIS.")
+        self.quit_app()
+
+    def _arm_force_exit(self, timeout=10.0):
+        if self._quit_timer is not None:
+            return
+        timer = threading.Timer(timeout, self._force_exit)
+        timer.daemon = True
+        self._quit_timer = timer
+        timer.start()
+
+    def _force_exit(self):
+        try:
+            log.info(
+                "[WEB LAUNCHER] GUI не завершился за 10 с — "
+                "принудительный выход."
+            )
+        except Exception:
+            pass
+        # Не оставляем cloudflared сиротой, если GUI завис.
+        try:
+            from app.tunnel import kill_tracked_tunnel
+
+            kill_tracked_tunnel()
+        except Exception:
+            pass
+        os._exit(0)
+
     def quit_app(self):
+        if self._quitting:
+            return {"closing": True}
         self._quitting = True
-        controller = self._controller
-        if controller is not None:
+        log.info("[WEB LAUNCHER] Завершение JARVIS.")
+        # Страховка: если pywebview зависнет на destroy(), процесс
+        # всё равно не останется в фоне.
+        self._arm_force_exit()
+
+        # stop() из callback-потока pystray может заблокироваться на
+        # join самого себя, поэтому гасим иконку отдельным потоком.
+        threading.Thread(
+            target=self.stop_tray,
+            name="JARVIS-TrayStop",
+            daemon=True,
+        ).start()
+
+        manager = self._mini_manager
+        if manager is not None:
             try:
-                controller.shutdown(destroy=True)
+                manager.shutdown()
             except Exception:
                 pass
-        if self._window is not None:
+        elif self._controller is not None:
             try:
-                self._window.destroy()
+                self._controller.shutdown(destroy=True)
+            except Exception:
+                pass
+
+        # Закрываем все окна, а не только главное: иначе скрытое
+        # mini-окно удержит webview.start() и backend продолжит жить.
+        try:
+            import webview
+
+            for window in list(webview.windows):
+                try:
+                    window.destroy()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        on_quit = self._on_quit
+        if on_quit is not None:
+            try:
+                on_quit()
             except Exception:
                 pass
         return {"closing": True}
@@ -358,11 +519,11 @@ class JarvisBridgeApi:
             return
 
         def _mini(action, *args):
-            controller = self._controller
-            if controller is None:
+            target = self._mini_manager or self._controller
+            if target is None:
                 return
             try:
-                getattr(controller, action)(*args)
+                getattr(target, action)(*args)
             except Exception as error:
                 log.info(f"[TRAY] {action}: {error}")
 
@@ -419,12 +580,13 @@ class JarvisBridgeApi:
             log.info(f"[TRAY] {error}")
 
     def stop_tray(self):
-        if self._tray is not None:
+        tray = self._tray
+        self._tray = None
+        if tray is not None:
             try:
-                self._tray.stop()
+                tray.stop()
             except Exception:
                 pass
-            self._tray = None
 
 
 class MiniWindowController:
@@ -506,8 +668,11 @@ class MiniWindowController:
     # lifecycle
     # ------------------------------------------------------------------
 
-    def start(self):
-        self._start_hotkeys()
+    def start(self, register_hotkeys=True):
+        # При ленивом создании горячие клавиши уже держит
+        # MiniWindowManager, чтобы не регистрировать их дважды.
+        if register_hotkeys:
+            self._start_hotkeys()
         threading.Thread(
             target=self._deferred_initialize,
             name="JARVIS-MiniInit",
@@ -1101,18 +1266,7 @@ class MiniWindowController:
     # ------------------------------------------------------------------
 
     def _hotkey_map(self):
-        settings = self._settings
-        mapping = {}
-        for key, action in (
-            ("hotkey", "toggle"),
-            ("hotkey_translate", "translate_screen"),
-            ("hotkey_explain", "explain_screen"),
-            ("hotkey_page", "read_page"),
-        ):
-            value = str(settings.get(key) or "").strip()
-            if value:
-                mapping[value] = action
-        return mapping
+        return _mini_hotkey_map(self._settings)
 
     def _start_hotkeys(self):
         if self._hotkey_listener is not None:
@@ -1230,19 +1384,282 @@ class MiniWindowController:
         self._hidden_by_fullscreen = True
 
 
+class MiniWindowManager:
+    """Лениво создаёт мини-ассистент и держит его горячие клавиши.
+
+    На слабом ноутбуке второе окно WebView2 не должно жить с самого
+    старта: оно нужно только когда пользователь нажал Ctrl+Alt+S,
+    выбрал пункт в трее или мини-панель уже была открыта.
+    """
+
+    def __init__(self, bridge, settings, main_api=None, smoke=False):
+        self._bridge = bridge
+        self._settings = dict(settings or {})
+        self._main_api = main_api
+        self._smoke = bool(smoke)
+        self._lock = threading.RLock()
+        self._controller = None
+        self._hotkey_listener = None
+
+    @property
+    def controller(self):
+        return self._controller
+
+    def start(self):
+        if not self._settings.get("enabled", True):
+            log.info("[MINI] Отключён в настройках.")
+            return
+        self._start_hotkeys()
+
+    def ensure(self):
+        """Возвращает контроллер, создавая окно при первом вызове."""
+
+        with self._lock:
+            if self._controller is not None:
+                # Если окно закрыли через Alt+F4, старый контроллер
+                # уже бесполезен — пересоздаём.
+                try:
+                    if self._controller._get_hwnd(timeout=0.1):
+                        return self._controller
+                except Exception:
+                    pass
+                try:
+                    self._controller.shutdown()
+                except Exception:
+                    pass
+                self._controller = None
+            if not self._settings.get("enabled", True):
+                raise ValueError("Мини-ассистент отключён в настройках.")
+
+            try:
+                import webview
+            except Exception as error:
+                raise ValueError(
+                    f"WebView2 недоступен: {type(error).__name__}: {error}"
+                ) from error
+
+            # create_window после start() работает только когда
+            # GUI-цикл уже инициализирован.
+            if not getattr(webview, "guilib", None):
+                raise ValueError("Окно JARVIS ещё не готово.")
+
+            mini_file = resource_path("ui", "mini.html")
+            if not mini_file.exists():
+                raise ValueError("ui/mini.html не найден.")
+            from app.screen_capture import get_primary_screen_rect
+
+            button_size = int(self._settings.get("button_size", 64))
+            _left, _top, screen_width, screen_height = (
+                get_primary_screen_rect()
+            )
+            button_x = screen_width - button_size - 24
+            button_y = screen_height - button_size - 72
+            try:
+                state_file = DATA_DIR / MINI_STATE_FILE
+                if state_file.exists():
+                    saved = json.loads(
+                        state_file.read_text(encoding="utf-8")
+                    )
+                    if isinstance(saved, dict):
+                        button_x = int(saved.get("button_x", button_x))
+                        button_y = int(saved.get("button_y", button_y))
+            except Exception:
+                pass
+
+            mini_api = JarvisBridgeApi(
+                self._bridge,
+                smoke=self._smoke,
+                consumer="mini",
+                title_contains=MINI_TITLE,
+                is_main=False,
+            )
+            mini_window = webview.create_window(
+                MINI_TITLE,
+                mini_file.as_uri(),
+                js_api=mini_api,
+                width=button_size,
+                height=button_size,
+                x=max(0, button_x),
+                y=max(0, button_y),
+                frameless=True,
+                easy_drag=False,
+                on_top=bool(self._settings.get("always_on_top", True)),
+                hidden=True,
+                focus=False,
+                resizable=True,
+                min_size=(button_size, button_size),
+                background_color="#070b12",
+                confirm_close=False,
+            )
+            controller = MiniWindowController(
+                mini_window,
+                mini_api,
+                self._bridge,
+                self._settings,
+                main_api=self._main_api,
+                smoke=self._smoke,
+            )
+            mini_api._controller = controller
+            mini_api._mini_manager = self
+            if self._main_api is not None:
+                self._main_api._controller = controller
+            mini_api._attach_window(mini_window)
+            controller.start(register_hotkeys=False)
+            self._controller = controller
+            try:
+                from app.screen_assistant import get_screen_assistant
+
+                get_screen_assistant().set_window_controller(controller)
+            except Exception:
+                pass
+            try:
+                from app.foreground_watch import start_foreground_watcher
+
+                start_foreground_watcher()
+            except Exception as error:
+                log.info(f"[MINI] foreground watcher: {error}")
+            log.info("[MINI] Мини-ассистент создан по требованию.")
+            return controller
+
+    def toggle(self):
+        return self.ensure().toggle()
+
+    def quick_action(self, action, options=None):
+        return self.ensure().quick_action(action, options)
+
+    def handle_action(self, payload):
+        return self.ensure().handle_action(payload)
+
+    def show_main(self):
+        if self._main_api is not None:
+            return self._main_api.show_window()
+        return self.ensure().show_main()
+
+    def _start_hotkeys(self):
+        if self._hotkey_listener is not None:
+            return
+        try:
+            from pynput import keyboard
+        except Exception as error:
+            log.info(f"[MINI] Горячие клавиши недоступны: {error}")
+            return
+
+        def toggle():
+            self.toggle()
+
+        def translate_screen():
+            self.quick_action("translate_screen")
+
+        def explain_screen():
+            self.quick_action("explain_screen")
+
+        def read_page():
+            self.quick_action("read_page")
+
+        callbacks = {
+            "toggle": toggle,
+            "translate_screen": translate_screen,
+            "explain_screen": explain_screen,
+            "read_page": read_page,
+        }
+        handlers = {}
+        for combination, action in _mini_hotkey_map(self._settings).items():
+            callback = callbacks.get(action)
+            if callback is not None:
+                handlers[combination] = callback
+        if not handlers:
+            return
+        try:
+            listener = keyboard.GlobalHotKeys(handlers)
+            listener.daemon = True
+            listener.start()
+            self._hotkey_listener = listener
+            log.info(
+                "[MINI] Горячие клавиши: "
+                + ", ".join(sorted(handlers))
+            )
+        except Exception as error:
+            log.info(f"[MINI] Не удалось включить горячие клавиши: {error}")
+
+    def _stop_hotkeys(self):
+        listener = self._hotkey_listener
+        self._hotkey_listener = None
+        if listener is not None:
+            try:
+                listener.stop()
+            except Exception:
+                pass
+
+    def shutdown(self):
+        self._stop_hotkeys()
+        with self._lock:
+            controller = self._controller
+            self._controller = None
+        if self._main_api is not None:
+            try:
+                self._main_api._controller = None
+            except Exception:
+                pass
+        if controller is not None:
+            try:
+                controller.shutdown(destroy=True)
+            except Exception:
+                pass
+
+
+_INSTANCE_MUTEX = None
+_ERROR_ALREADY_EXISTS = 183
+
+
 def _acquire_single_instance():
     """Return a mutex handle if this is the only JARVIS instance, else None."""
+
+    global _INSTANCE_MUTEX
     try:
         import win32api
-        import win32con
         import win32event
 
-        mutex = win32event.CreateMutex(None, False, "Local\\JARVIS-SingleInstance")
-        if win32api.GetLastError() == win32con.ERROR_ALREADY_EXISTS:
+        mutex = win32event.CreateMutex(
+            None,
+            False,
+            "Local\\JARVIS-SingleInstance",
+        )
+        # В pywin32 нет win32con.ERROR_ALREADY_EXISTS — именно из-за
+        # этого мьютекс раньше не работал и запускались две копии.
+        if win32api.GetLastError() == _ERROR_ALREADY_EXISTS:
+            try:
+                win32api.CloseHandle(mutex)
+            except Exception:
+                pass
             return None
+        _INSTANCE_MUTEX = mutex
         return mutex
     except Exception:
-        return True
+        # Fallback без pywin32: ctypes всегда доступен на Windows.
+        try:
+            import ctypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CreateMutexW.restype = ctypes.c_void_p
+            kernel32.CreateMutexW.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_bool,
+                ctypes.c_wchar_p,
+            ]
+            handle = kernel32.CreateMutexW(
+                None,
+                False,
+                "Local\\JARVIS-SingleInstance",
+            )
+            if not handle:
+                return True
+            if ctypes.get_last_error() == _ERROR_ALREADY_EXISTS:
+                kernel32.CloseHandle(handle)
+                return None
+            _INSTANCE_MUTEX = handle
+            return handle
+        except Exception:
+            return True
 
 
 def _prepare_gui():
@@ -1275,11 +1692,58 @@ def _prepare_gui():
             "coreclr",
             runtime_config=str(runtime_config),
         )
-    except Exception:
-        pass
+        log.info("[WEB LAUNCHER] .NET CoreCLR загружен.")
+
+        # pywebview 5.4 кладёт рядом с собой net462-сборки WebView2.
+        # Под CoreCLR они дают E_UNEXPECTED при создании контроллера.
+        # Подставляем netcoreapp3.0-сборки той же версии.
+        try:
+            import webview.util as webview_util
+
+            netcore_dir = resource_path(
+                "packaging",
+                "webview2-netcore",
+            )
+            original_interop = webview_util.interop_dll_path
+
+            def _interop_dll_path(dll_name):
+                candidate = netcore_dir / dll_name
+                if candidate.exists():
+                    return str(candidate)
+                return original_interop(dll_name)
+
+            webview_util.interop_dll_path = _interop_dll_path
+            edge = sys.modules.get("webview.platforms.edgechromium")
+            if edge is not None:
+                edge.interop_dll_path = _interop_dll_path
+            log.info(
+                "[WEB LAUNCHER] WebView2: подключены netcore-сборки."
+            )
+            # Загружаем backend заранее, чтобы точно знать, какая
+            # сборка WebView2 реально используется.
+            import webview.platforms.edgechromium as edge_module  # noqa: F401
+            from Microsoft.Web.WebView2.Core import (
+                CoreWebView2Environment,
+            )
+            from System.Reflection import Assembly
+
+            log.info(
+                "[WEB LAUNCHER] WebView2 assembly: %s",
+                Assembly.GetAssembly(CoreWebView2Environment).Location,
+            )
+        except Exception as error:
+            log.info(
+                f"[WEB LAUNCHER] WebView2 netcore-сборки: "
+                f"{type(error).__name__}: {error}"
+            )
+    except Exception as error:
+        log.info(
+            f"[WEB LAUNCHER] .NET CoreCLR не загрузился: "
+            f"{type(error).__name__}: {error}"
+        )
 
 
-def run_web_ui(bridge, smoke=False, debug=False):
+def run_web_ui(bridge, smoke=False, debug=False, on_quit=None):
     """Открывает WebView2-окно JARVIS на переданном UiBridge.
 
     Используется и обычным launcher_web.main(), и launcher_remote
@@ -1296,10 +1760,14 @@ def run_web_ui(bridge, smoke=False, debug=False):
     )
     profile = "webview2-debug" if debug else "webview2"
     candidates = (
-        os.path.join(local_appdata, "JARVIS", profile),
+        # Профиль рядом с data/ — предсказуемо доступен и для
+        # исходников, и для one-dir сборки. %LOCALAPPDATA% оставляем
+        # запасным: в песочницах/политиках он может быть недоступен.
         str(DATA_DIR / profile),
+        os.path.join(local_appdata, "JARVIS", profile),
         os.path.join(os.environ.get("TEMP", ""), "JARVIS", profile),
     )
+    storage_path = None
     for cache in candidates:
         try:
             os.makedirs(cache, exist_ok=True)
@@ -1312,6 +1780,7 @@ def run_web_ui(bridge, smoke=False, debug=False):
             )
             continue
         os.environ.setdefault("WEBVIEW2_USER_DATA_FOLDER", cache)
+        storage_path = cache
         break
 
     try:
@@ -1361,102 +1830,38 @@ def run_web_ui(bridge, smoke=False, debug=False):
         return run_tk()
 
     api._attach_window(window)
+    api._on_quit = on_quit
 
-    mini_controller = None
-    mini_settings = {}
+    # Mini больше не создаётся на старте: только менеджер горячих
+    # клавиш. Само окно появится при первом вызове.
+    mini_manager = None
     try:
         from app import config as config_module
 
         mini_settings = config_module.get_screen_assistant_config(
             config_module.read_config_file()
         )
-        mini_file = resource_path("ui", "mini.html")
-        if mini_settings.get("enabled", True) and mini_file.exists():
-            from app.screen_capture import get_primary_screen_rect
-
-            button_size = int(mini_settings.get("button_size", 64))
-            _left, _top, screen_width, screen_height = (
-                get_primary_screen_rect()
-            )
-            button_x = screen_width - button_size - 24
-            button_y = screen_height - button_size - 72
-            try:
-                state_file = DATA_DIR / MINI_STATE_FILE
-                if state_file.exists():
-                    saved = json.loads(
-                        state_file.read_text(encoding="utf-8")
-                    )
-                    if isinstance(saved, dict):
-                        button_x = int(
-                            saved.get("button_x", button_x)
-                        )
-                        button_y = int(
-                            saved.get("button_y", button_y)
-                        )
-            except Exception:
-                pass
-            mini_api = JarvisBridgeApi(
-                bridge,
-                smoke=smoke,
-                consumer="mini",
-                title_contains=MINI_TITLE,
-                is_main=False,
-            )
-            mini_window = webview.create_window(
-                MINI_TITLE,
-                mini_file.as_uri(),
-                js_api=mini_api,
-                width=button_size,
-                height=button_size,
-                x=max(0, button_x),
-                y=max(0, button_y),
-                frameless=True,
-                easy_drag=False,
-                on_top=bool(mini_settings.get("always_on_top", True)),
-                hidden=False,
-                focus=False,
-                resizable=True,
-                min_size=(button_size, button_size),
-                background_color="#070b12",
-                confirm_close=False,
-            )
-            mini_controller = MiniWindowController(
-                mini_window,
-                mini_api,
+        if mini_settings.get("enabled", True):
+            mini_manager = MiniWindowManager(
                 bridge,
                 mini_settings,
                 main_api=api,
                 smoke=smoke,
             )
-            mini_api._controller = mini_controller
-            api._controller = mini_controller
-            mini_api._attach_window(mini_window)
-            mini_controller.start()
-            try:
-                from app.screen_assistant import get_screen_assistant
-
-                get_screen_assistant().set_window_controller(
-                    mini_controller
-                )
-            except Exception:
-                pass
-            try:
-                from app.foreground_watch import (
-                    start_foreground_watcher,
-                )
-
-                start_foreground_watcher()
-            except Exception as error:
-                log.info(f"[MINI] foreground watcher: {error}")
-            log.info("[MINI] Мини-ассистент создан.")
+            api._mini_manager = mini_manager
+        else:
+            log.info("[MINI] Отключён в настройках.")
     except Exception as error:
         log.info(
-            f"[MINI] Не удалось создать мини-ассистент: "
+            f"[MINI] Не удалось подготовить мини-ассистент: "
             f"{type(error).__name__}: {error}"
         )
 
     try:
-        webview.start(private_mode=False)
+        webview.start(
+            private_mode=False,
+            storage_path=storage_path,
+        )
     except Exception as error:
         log.info(
             f"[WEB LAUNCHER] Ошибка GUI: "
@@ -1467,9 +1872,9 @@ def run_web_ui(bridge, smoke=False, debug=False):
 
         return run_tk()
     finally:
-        if mini_controller is not None:
+        if mini_manager is not None:
             try:
-                mini_controller.shutdown()
+                mini_manager.shutdown()
             except Exception:
                 pass
         try:
@@ -1486,63 +1891,16 @@ def run_web_ui(bridge, smoke=False, debug=False):
             pass
         bridge.shutdown()
         api.stop_tray()
+        # Backend мог не дойти до своего finally, если его убили
+        # вместе с процессом. Guard идемпотентен.
+        try:
+            from app import proxy
+
+            proxy.stop_guard()
+        except Exception:
+            pass
 
     return 0
-
-
-def _start_remote_server(bridge):
-    """Поднимает remote-сервер, чтобы телефон работал при запуске ПК-приложения.
-
-    Отключается через ``remote.auto_start: false`` в config.json.
-    """
-    try:
-        from app import config as config_module
-        from app.remote_server import RemoteServer, write_status
-
-        config = config_module.read_config_file()
-        remote = config.get("remote")
-        remote = remote if isinstance(remote, dict) else {}
-        if remote.get("auto_start", True) is False:
-            log.info("[REMOTE] Автозапуск отключён (remote.auto_start=false).")
-            return None
-        host = str(remote.get("host") or "127.0.0.1").strip() or "127.0.0.1"
-        server = RemoteServer(bridge, host=host)
-        server.start()
-        write_status(server)
-        log.info("[REMOTE] Сервер для телефона запущен: %s", server.url)
-        lan = server.lan_url
-        if lan:
-            log.info("[REMOTE] Для телефона в той же Wi-Fi: %s", lan)
-        return server
-    except Exception as error:
-        log.info(
-            f"[REMOTE] Не удалось запустить сервер: "
-            f"{type(error).__name__}: {error}"
-        )
-        return None
-
-
-def _start_auto_tunnel(remote_server):
-    """Поднимает cloudflared и rendezvous, если включено в config.json.
-
-    ``remote.auto_tunnel`` — автоподъём туннеля при старте JARVIS;
-    ``remote.rendezvous`` — публикация адреса для телефона.
-    """
-    if remote_server is None:
-        return None
-    try:
-        from app.tunnel import start_auto_tunnel
-
-        manager = start_auto_tunnel()
-        if manager is not None:
-            log.info("[TUNNEL] Автоподъём туннеля активен.")
-        return manager
-    except Exception as error:
-        log.info(
-            f"[TUNNEL] Автоподъём не удался: "
-            f"{type(error).__name__}: {error}"
-        )
-        return None
 
 
 def main(argv=None):
@@ -1552,7 +1910,9 @@ def main(argv=None):
 
     mutex = _acquire_single_instance()
     if mutex is None:
-        log.info("[WEB LAUNCHER] JARVIS is already running; exiting.")
+        log.info("[WEB LAUNCHER] JARVIS is already running; activating.")
+        if not _activate_existing_instance():
+            log.info("[WEB LAUNCHER] Существующее окно не найдено.")
         return 0
     if debug:
         os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
@@ -1576,17 +1936,20 @@ def main(argv=None):
         return run_tk()
 
     bridge = UiBridge()
-    remote_server = _start_remote_server(bridge)
-    if remote_server is not None:
-        bridge.attach_remote(remote_server)
-    tunnel_manager = _start_auto_tunnel(remote_server)
+    from app.remote_manager import RemoteManager
+
+    remote_manager = RemoteManager(bridge)
+    bridge.attach_remote_manager(remote_manager)
+    remote_manager.start_if_configured()
     try:
-        return run_web_ui(bridge, smoke=smoke, debug=debug)
+        return run_web_ui(
+            bridge,
+            smoke=smoke,
+            debug=debug,
+            on_quit=remote_manager.stop,
+        )
     finally:
-        if tunnel_manager is not None:
-            tunnel_manager.stop()
-        if remote_server is not None:
-            remote_server.stop()
+        remote_manager.stop()
 
 
 if __name__ == "__main__":

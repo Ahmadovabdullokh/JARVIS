@@ -159,6 +159,11 @@ LOCAL_ONLY_METHODS = {
     "save_settings",
     "open_path",
     "reload_plugins",
+    # Управление remote/tunnel — только с ПК, иначе телефон
+    # мог бы отключить сам себе доступ.
+    "remote_start",
+    "remote_stop",
+    "remote_status",
     # Мини-ассистент читает экран и страницу: только с ПК.
     "mini_bootstrap",
     "mini_action",

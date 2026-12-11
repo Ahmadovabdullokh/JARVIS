@@ -121,7 +121,7 @@
         <button class="window-button" data-window-action="maximize" title="Развернуть">
           <svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="2" width="8" height="8"/></svg>
         </button>
-        <button class="window-button window-button-close" data-window-action="hide" title="Скрыть в трей">
+        <button class="window-button window-button-close" data-window-action="quit" title="Завершить JARVIS">
           <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8"/></svg>
         </button>
       </div>
@@ -589,6 +589,7 @@
               <h2>Удалённый доступ</h2>
               <p class="camera-hint">Ссылка и QR содержат токен доступа. Показывайте QR только на своём ПК.</p>
               <button class="primary-button wide" id="pairing-show">Показать QR для телефона</button>
+              <button class="ghost-button wide" id="pairing-stop">Остановить удалённый доступ</button>
               <div class="pairing-box hidden" id="pairing-box">
                 <img class="pairing-qr" id="pairing-qr" alt="QR-код подключения" hidden>
                 <textarea class="input pairing-link" id="pairing-link" rows="3" readonly></textarea>

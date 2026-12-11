@@ -68,13 +68,17 @@ class VoiceListener:
         self.local_model = None
         self._prompt_supported = True
 
-        # Постоянный поток-индикатор: раньше measure_level() открывал
-        # и закрывал sd.InputStream по 3-4 раза в секунду, что на
-        # Windows дёргало WASAPI и жгло CPU.
-        self._meter_lock = threading.RLock()
-        self._meter_stream = None
+        # Один постоянный поток на микрофон: и индикатор, и запись
+        # речи читают его. Раньше listen_once() открывал/закрывал
+        # InputStream каждые ~1.2 с, дёргая WASAPI и съедая CPU.
+        self._capture_lock = threading.RLock()
+        self._capture_stream = None
+        self._capture_queue = queue.Queue(maxsize=256)
         self._meter_level = 0.0
         self._meter_at = 0.0
+        # Совместимость с прежними именами.
+        self._meter_lock = self._capture_lock
+        self._meter_stream = None
 
         if self.local_model_name:
             try:
@@ -158,35 +162,25 @@ class VoiceListener:
         )
 
     def _record_audio(self):
+        """Записывает фразу из уже открытого потока.
 
-        audio_queue = queue.Queue()
+        Поток не открывается и не закрывается на каждый вызов: это
+        делает ``_ensure_capture_stream()``. Очередь общая с
+        индикатором громкости, поэтому WASAPI не дёргается.
+        """
 
-        def callback(
-            indata,
-            frames,
-            time_info,
-            status
-        ):
+        stream = self._ensure_capture_stream()
+        if stream is None:
+            return None
 
-            if status:
-                log.info(
-                    f"[AUDIO] {status}"
-                )
-
-            audio_queue.put(
-                indata.copy()
-            )
-
-        stream = sd.InputStream(
-            samplerate=self.sample_rate,
-            channels=1,
-            dtype="float32",
-            blocksize=800,
-            callback=callback
-        )
+        # Выбрасываем блоки, накопившиеся между вызовами.
+        while True:
+            try:
+                self._capture_queue.get_nowait()
+            except queue.Empty:
+                break
 
         chunks = []
-
         speech_started = False
         silence_started = None
 
@@ -200,33 +194,32 @@ class VoiceListener:
             return self.threshold_for(noise_floor)
 
         self._record_threshold = current_threshold()
-
         start_time = time.monotonic()
-
         log.info("[MIC] Слушаю...")
 
-        stream.start()
-
         try:
-
             while True:
-
-                chunk = audio_queue.get()
+                try:
+                    chunk = self._capture_queue.get(timeout=0.5)
+                except queue.Empty:
+                    if self.mic_disabled or not self._stream_is_active(stream):
+                        break
+                    # Поток жив, но блоков нет: не крутимся вечно.
+                    if (
+                        time.monotonic() - start_time
+                        >= self.initial_silence_seconds + 1.0
+                    ):
+                        break
+                    continue
 
                 if self.mic_disabled:
                     break
 
-                audio = np.squeeze(
-                    chunk
-                )
-
+                audio = np.squeeze(chunk)
                 chunks.append(audio)
 
                 now = time.monotonic()
-
-                elapsed = (
-                    now - start_time
-                )
+                elapsed = now - start_time
 
                 if elapsed >= self.max_speech_seconds:
                     break
@@ -298,10 +291,13 @@ class VoiceListener:
                     ):
                         break
 
-        finally:
-
-            stream.stop()
-            stream.close()
+        except Exception as error:
+            log.info(
+                f"[MIC] Ошибка чтения: "
+                f"{type(error).__name__}: {error}"
+            )
+            self.close_meter()
+            return None
 
         self.noise_floor = noise_floor
         self._record_threshold = current_threshold()
@@ -309,11 +305,7 @@ class VoiceListener:
         if not chunks:
             return None
 
-        audio = np.concatenate(
-            chunks
-        )
-
-        return audio
+        return np.concatenate(chunks)
 
     # =====================================================
     # TRANSCRIBE
@@ -464,41 +456,67 @@ class VoiceListener:
                 np.sqrt(np.mean(block ** 2))
             )
             self._meter_at = time.monotonic()
+            # Тот же поток кормит и запись речи, и индикатор.
+            try:
+                self._capture_queue.put_nowait(
+                    np.array(indata, dtype=np.float32, copy=True)
+                )
+            except queue.Full:
+                # Не теряем свежий звук: выбрасываем самый старый блок.
+                try:
+                    self._capture_queue.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    self._capture_queue.put_nowait(
+                        np.array(indata, dtype=np.float32, copy=True)
+                    )
+                except queue.Full:
+                    pass
         except Exception:
             pass
 
-    def _meter_is_active(self, stream):
+    @staticmethod
+    def _stream_is_active(stream):
         try:
             return bool(stream.active)
         except Exception:
             return False
 
+    def _meter_is_active(self, stream):
+        return self._stream_is_active(stream)
+
+    def _ensure_capture_stream(self):
+        """Открывает один поток на всё время работы микрофона."""
+
+        with self._capture_lock:
+            stream = self._capture_stream
+            if stream is not None:
+                if self._stream_is_active(stream):
+                    return stream
+                self._close_capture_locked()
+
+            stream = sd.InputStream(
+                samplerate=self.sample_rate,
+                channels=1,
+                dtype="float32",
+                blocksize=800,
+                callback=self._meter_callback,
+            )
+            stream.start()
+            self._capture_stream = stream
+            self._meter_stream = stream
+            return stream
+
     def _ensure_meter_stream(self):
-        """Открывает поток-индикатор один раз и переиспользует его."""
+        """Совместимость: индикатор использует тот же поток."""
 
-        stream = self._meter_stream
-        if stream is not None:
-            if self._meter_is_active(stream):
-                return stream
-            self.close_meter()
+        return self._ensure_capture_stream()
 
-        stream = sd.InputStream(
-            samplerate=self.sample_rate,
-            channels=1,
-            dtype="float32",
-            blocksize=800,
-            callback=self._meter_callback,
-        )
-        stream.start()
-        self._meter_stream = stream
-        return stream
-
-    def close_meter(self):
-        """Закрывает поток-индикатор (выключение микрофона, выход)."""
-
-        with self._meter_lock:
-            stream = self._meter_stream
-            self._meter_stream = None
+    def _close_capture_locked(self):
+        stream = self._capture_stream
+        self._capture_stream = None
+        self._meter_stream = None
         if stream is None:
             return
         for method in ("stop", "close"):
@@ -506,6 +524,17 @@ class VoiceListener:
                 getattr(stream, method)()
             except Exception:
                 pass
+
+    def close_meter(self):
+        """Закрывает поток (выключение микрофона, выход)."""
+
+        with self._capture_lock:
+            self._close_capture_locked()
+        while True:
+            try:
+                self._capture_queue.get_nowait()
+            except queue.Empty:
+                break
 
     def measure_level(self, seconds=0.3):
         """Громкость микрофона для индикатора UI (последний блок).
@@ -519,8 +548,7 @@ class VoiceListener:
             return 0.0
 
         try:
-            with self._meter_lock:
-                stream = self._ensure_meter_stream()
+            stream = self._ensure_capture_stream()
         except Exception:
             self.close_meter()
             return 0.0

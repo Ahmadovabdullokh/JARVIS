@@ -1513,6 +1513,16 @@ def main() -> None:
     из launcher.py в отдельном потоке.
     """
 
+    # Мёртвый локальный прокси (VPN выключен) не должен превращать
+    # каждый запрос Telegram/Groq в таймаут. Guard сам вернёт прокси,
+    # когда он снова оживёт.
+    try:
+        from app import proxy
+
+        proxy.start_guard()
+    except Exception:
+        pass
+
     try:
         (
             listener,
@@ -1545,6 +1555,12 @@ def main() -> None:
         traceback.print_exc()
 
     finally:
+        try:
+            from app import proxy
+
+            proxy.stop_guard()
+        except Exception:
+            pass
         set_status("stopped")
         log.info("[JARVIS] Работа завершена.")
 

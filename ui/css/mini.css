@@ -159,6 +159,26 @@ button {
   box-shadow: 0 0 10px rgba(255, 201, 77, 0.8);
 }
 
+body.perf-lite .reactor-ring,
+body.perf-lite .reactor-core,
+body.perf-lite .reactor-spark {
+  animation: none !important;
+}
+
+body.mini-paused *,
+body.mini-paused *::before,
+body.mini-paused *::after {
+  animation-play-state: paused !important;
+}
+
+body.perf-lite .mini-button {
+  transition: none;
+}
+
+body.perf-lite * {
+  backdrop-filter: none !important;
+}
+
 @keyframes reactor-spin {
   to {
     transform: rotate(360deg);
