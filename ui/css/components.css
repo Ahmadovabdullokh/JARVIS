@@ -27,12 +27,12 @@
 }
 
 .primary-button {
-  color: #2a1000;
-  background: linear-gradient(180deg, #ffecb8, var(--gold) 46%, #e9a51f 100%);
+  color: var(--ink-on-accent);
+  background: linear-gradient(180deg, var(--gold-soft), var(--gold) 46%, var(--gold-dark) 100%);
   box-shadow:
-    inset 0 0 0 1px rgba(255, 240, 200, 0.6),
-    0 0 22px rgba(255, 201, 77, 0.3),
-    0 8px 26px rgba(255, 138, 43, 0.18);
+    inset 0 0 0 1px rgba(var(--gold-soft-rgb), 0.6),
+    0 0 22px rgba(var(--gold-rgb), 0.3),
+    0 8px 26px rgba(var(--violet-rgb), 0.18);
   text-shadow: 0 1px 0 rgba(255, 255, 255, 0.35);
 }
 
@@ -49,11 +49,11 @@
 }
 
 .primary-button:hover {
-  background: linear-gradient(180deg, #fff2cd, #ffd66b 46%, #f2b32f 100%);
+  background: linear-gradient(180deg, var(--gold-soft), var(--gold) 46%, var(--gold-dark) 100%);
   box-shadow:
-    inset 0 0 0 1px rgba(255, 245, 215, 0.85),
-    0 0 32px rgba(255, 201, 77, 0.45),
-    0 10px 30px rgba(255, 138, 43, 0.26);
+    inset 0 0 0 1px rgba(var(--gold-soft-rgb), 0.85),
+    0 0 32px rgba(var(--gold-rgb), 0.45),
+    0 10px 30px rgba(var(--violet-rgb), 0.26);
   transform: translateY(-1px);
 }
 
@@ -71,37 +71,37 @@
 
 .danger-button {
   color: var(--accent-soft);
-  background: rgba(255, 42, 26, 0.12);
-  box-shadow: inset 0 0 0 1px rgba(255, 66, 48, 0.38), 0 0 18px rgba(255, 42, 26, 0.1);
+  background: rgba(var(--error-rgb), 0.12);
+  box-shadow: inset 0 0 0 1px rgba(var(--error-rgb), 0.38), 0 0 18px rgba(var(--error-rgb), 0.1);
 }
 
 .danger-button:hover {
-  color: #fff0ec;
-  background: rgba(255, 42, 26, 0.24);
-  box-shadow: inset 0 0 0 1px rgba(255, 90, 70, 0.6), 0 0 24px rgba(255, 42, 26, 0.24);
+  color: var(--text);
+  background: rgba(var(--error-rgb), 0.24);
+  box-shadow: inset 0 0 0 1px rgba(var(--error-rgb), 0.6), 0 0 24px rgba(var(--error-rgb), 0.24);
 }
 
 .ghost-button {
   color: var(--muted);
-  background: rgba(255, 201, 77, 0.045);
-  box-shadow: inset 0 0 0 1px rgba(255, 201, 77, 0.18);
+  background: rgba(var(--gold-rgb), 0.045);
+  box-shadow: inset 0 0 0 1px rgba(var(--gold-rgb), 0.18);
 }
 
 .ghost-button:hover {
   color: var(--gold-soft);
-  background: rgba(255, 201, 77, 0.11);
-  box-shadow: inset 0 0 0 1px rgba(255, 201, 77, 0.42), 0 0 18px rgba(255, 201, 77, 0.1);
+  background: rgba(var(--gold-rgb), 0.11);
+  box-shadow: inset 0 0 0 1px rgba(var(--gold-rgb), 0.42), 0 0 18px rgba(var(--gold-rgb), 0.1);
 }
 
 .ghost-button.mic-toggle.off {
   color: var(--warning);
-  background: rgba(255, 59, 47, 0.16);
-  box-shadow: inset 0 0 0 1px rgba(255, 90, 70, 0.55), 0 0 18px rgba(255, 42, 26, 0.16);
+  background: rgba(var(--accent-rgb), 0.16);
+  box-shadow: inset 0 0 0 1px rgba(var(--error-rgb), 0.55), 0 0 18px rgba(var(--error-rgb), 0.16);
 }
 
 .ghost-button.mic-toggle.off:hover {
-  color: #ffe2b8;
-  background: rgba(255, 59, 47, 0.26);
+  color: var(--gold-soft);
+  background: rgba(var(--accent-rgb), 0.26);
 }
 
 .ghost-button.wide,
@@ -139,20 +139,20 @@
 
 .mode-chip {
   color: var(--gold);
-  background: rgba(255, 201, 77, 0.08);
-  box-shadow: inset 0 0 0 1px rgba(255, 201, 77, 0.28);
+  background: rgba(var(--gold-rgb), 0.08);
+  box-shadow: inset 0 0 0 1px rgba(var(--gold-rgb), 0.28);
 }
 
 .mode-chip.code {
   color: var(--violet);
-  background: rgba(255, 159, 67, 0.1);
-  box-shadow: inset 0 0 0 1px rgba(255, 159, 67, 0.34);
+  background: rgba(var(--violet-rgb), 0.1);
+  box-shadow: inset 0 0 0 1px rgba(var(--violet-rgb), 0.34);
 }
 
 .mode-chip.chat {
   color: var(--ice);
-  background: rgba(191, 239, 255, 0.07);
-  box-shadow: inset 0 0 0 1px rgba(191, 239, 255, 0.28);
+  background: rgba(var(--ice-rgb), 0.07);
+  box-shadow: inset 0 0 0 1px rgba(var(--ice-rgb), 0.28);
 }
 
 .count-chip {
@@ -165,15 +165,15 @@
 
 .live-badge {
   color: var(--success);
-  background: rgba(255, 201, 77, 0.07);
-  box-shadow: inset 0 0 0 1px rgba(255, 201, 77, 0.22);
+  background: rgba(var(--gold-rgb), 0.07);
+  box-shadow: inset 0 0 0 1px rgba(var(--gold-rgb), 0.22);
 }
 
 .select,
 .input {
   width: 100%;
   color: var(--text);
-  background: rgba(12, 5, 6, 0.72);
+  background: rgba(var(--bg-rgb), 0.72);
   border: 1px solid var(--border);
   border-radius: 3px;
   outline: 0;
@@ -204,7 +204,7 @@
 .select:focus,
 .input:focus {
   border-color: var(--gold);
-  box-shadow: 0 0 0 3px rgba(255, 201, 77, 0.09), 0 0 18px rgba(255, 201, 77, 0.08);
+  box-shadow: 0 0 0 3px rgba(var(--gold-rgb), 0.09), 0 0 18px rgba(var(--gold-rgb), 0.08);
 }
 
 .input::placeholder,
@@ -244,14 +244,14 @@ textarea::placeholder {
 
 .filter:hover {
   color: var(--muted);
-  background: rgba(255, 201, 77, 0.05);
+  background: rgba(var(--gold-rgb), 0.05);
 }
 
 .filter.active {
   color: var(--gold-soft);
-  background: linear-gradient(180deg, rgba(255, 59, 47, 0.18), rgba(255, 201, 77, 0.07));
-  border-color: rgba(255, 201, 77, 0.32);
-  box-shadow: 0 0 14px rgba(255, 59, 47, 0.1);
+  background: linear-gradient(180deg, rgba(var(--accent-rgb), 0.18), rgba(var(--gold-rgb), 0.07));
+  border-color: rgba(var(--gold-rgb), 0.32);
+  box-shadow: 0 0 14px rgba(var(--accent-rgb), 0.1);
 }
 
 .chat-surface {
@@ -264,13 +264,13 @@ textarea::placeholder {
   border: 1px solid var(--border-soft);
   border-radius: var(--radius);
   background:
-    radial-gradient(circle at 18% 0%, rgba(255, 59, 47, 0.08), transparent 38%),
-    radial-gradient(circle at 88% 100%, rgba(255, 201, 77, 0.05), transparent 42%),
-    rgba(12, 5, 6, 0.62);
+    radial-gradient(circle at 18% 0%, rgba(var(--accent-rgb), 0.08), transparent 38%),
+    radial-gradient(circle at 88% 100%, rgba(var(--gold-rgb), 0.05), transparent 42%),
+    rgba(var(--bg-rgb), 0.62);
   box-shadow:
     var(--shadow),
-    inset 0 1px 0 rgba(255, 201, 77, 0.14),
-    inset 0 0 80px rgba(255, 59, 47, 0.03);
+    inset 0 1px 0 rgba(var(--gold-rgb), 0.14),
+    inset 0 0 80px rgba(var(--accent-rgb), 0.03);
 }
 
 .chat-surface::before,
@@ -286,17 +286,17 @@ textarea::placeholder {
 .chat-surface::before {
   top: 8px;
   left: 8px;
-  border-top: 2px solid rgba(255, 201, 77, 0.55);
-  border-left: 2px solid rgba(255, 201, 77, 0.55);
-  filter: drop-shadow(0 0 6px rgba(255, 201, 77, 0.4));
+  border-top: 2px solid rgba(var(--gold-rgb), 0.55);
+  border-left: 2px solid rgba(var(--gold-rgb), 0.55);
+  filter: drop-shadow(0 0 6px rgba(var(--gold-rgb), 0.4));
 }
 
 .chat-surface::after {
   right: 8px;
   bottom: 8px;
-  border-right: 2px solid rgba(255, 59, 47, 0.5);
-  border-bottom: 2px solid rgba(255, 59, 47, 0.5);
-  filter: drop-shadow(0 0 6px rgba(255, 59, 47, 0.35));
+  border-right: 2px solid rgba(var(--accent-rgb), 0.5);
+  border-bottom: 2px solid rgba(var(--accent-rgb), 0.5);
+  filter: drop-shadow(0 0 6px rgba(var(--accent-rgb), 0.35));
 }
 
 .message-list {
@@ -313,10 +313,10 @@ textarea::placeholder {
   align-self: center;
   padding: 6px 14px;
   color: var(--gold-dark);
-  background: rgba(255, 201, 77, 0.06);
+  background: rgba(var(--gold-rgb), 0.06);
   border: 0;
   border-radius: 99px;
-  box-shadow: inset 0 0 0 1px rgba(255, 201, 77, 0.18);
+  box-shadow: inset 0 0 0 1px rgba(var(--gold-rgb), 0.18);
   font-family: var(--mono);
   font-size: 9px;
   letter-spacing: 0.12em;
@@ -324,7 +324,7 @@ textarea::placeholder {
 
 .message-older:hover {
   color: var(--gold);
-  background: rgba(255, 201, 77, 0.12);
+  background: rgba(var(--gold-rgb), 0.12);
 }
 
 .message {
@@ -380,42 +380,42 @@ textarea::placeholder {
   padding: 14px 17px;
   color: var(--text);
   background:
-    linear-gradient(180deg, rgba(45, 18, 20, 0.85), rgba(24, 10, 11, 0.92));
+    linear-gradient(180deg, rgba(var(--card-rgb), 0.85), rgba(var(--panel-rgb), 0.92));
   clip-path: polygon(0 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%);
   box-shadow:
-    inset 2px 0 0 rgba(255, 59, 47, 0.55),
-    inset 0 0 0 1px rgba(99, 48, 31, 0.4),
-    inset 0 0 34px rgba(255, 59, 47, 0.04);
+    inset 2px 0 0 rgba(var(--accent-rgb), 0.55),
+    inset 0 0 0 1px rgba(var(--border-rgb), 0.4),
+    inset 0 0 34px rgba(var(--accent-rgb), 0.04);
   font-size: 15px;
   line-height: 1.65;
   word-break: break-word;
 }
 
 .message.user .message-body {
-  color: #ffeadf;
+  color: var(--text);
   background:
-    linear-gradient(180deg, rgba(59, 23, 24, 0.9), rgba(35, 13, 14, 0.94));
+    linear-gradient(180deg, rgba(var(--card-alt-rgb), 0.9), rgba(var(--panel-alt-rgb), 0.94));
   clip-path: polygon(0 0, 100% 0, 100% 100%, 14px 100%, 0 calc(100% - 14px));
   box-shadow:
-    inset -2px 0 0 rgba(255, 201, 77, 0.6),
-    inset 0 0 0 1px rgba(99, 48, 31, 0.42),
-    inset 0 0 34px rgba(255, 201, 77, 0.04);
+    inset -2px 0 0 rgba(var(--gold-rgb), 0.6),
+    inset 0 0 0 1px rgba(var(--border-rgb), 0.42),
+    inset 0 0 34px rgba(var(--gold-rgb), 0.04);
 }
 
 .message.error .message-body {
-  color: #ffd2c9;
+  color: var(--accent-soft);
   background: var(--error-bg);
   clip-path: none;
-  box-shadow: inset 2px 0 0 rgba(255, 42, 26, 0.7), inset 0 0 0 1px rgba(255, 42, 26, 0.22);
+  box-shadow: inset 2px 0 0 rgba(var(--error-rgb), 0.7), inset 0 0 0 1px rgba(var(--error-rgb), 0.22);
 }
 
 .message.system .message-body {
   padding: 5px 12px;
   color: var(--success);
-  background: rgba(255, 201, 77, 0.05);
+  background: rgba(var(--gold-rgb), 0.05);
   clip-path: none;
   border-radius: 99px;
-  box-shadow: inset 0 0 0 1px rgba(255, 201, 77, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(var(--gold-rgb), 0.16);
   font-family: var(--mono);
   font-size: 9px;
 }
@@ -435,8 +435,8 @@ textarea::placeholder {
 .message-body code {
   padding: 1px 5px;
   color: var(--gold-soft);
-  background: rgba(255, 59, 47, 0.1);
-  border: 1px solid rgba(255, 59, 47, 0.16);
+  background: rgba(var(--accent-rgb), 0.1);
+  border: 1px solid rgba(var(--accent-rgb), 0.16);
   border-radius: 3px;
   font-family: var(--mono);
   font-size: 0.92em;
@@ -447,11 +447,11 @@ textarea::placeholder {
   margin: 8px 0;
   padding: 12px 14px;
   overflow-x: auto;
-  color: #ffd9bd;
-  background: #0b0506;
+  color: var(--code-text);
+  background: var(--code-bg);
   border: 1px solid var(--border-soft);
   border-radius: 4px;
-  box-shadow: inset 0 1px 0 rgba(255, 201, 77, 0.18);
+  box-shadow: inset 0 1px 0 rgba(var(--gold-rgb), 0.18);
 }
 
 .message-body pre code {
@@ -469,8 +469,8 @@ textarea::placeholder {
   right: 6px;
   padding: 3px 7px;
   color: var(--gold-dark);
-  background: rgba(10, 4, 5, 0.85);
-  border: 1px solid rgba(255, 201, 77, 0.22);
+  background: rgba(var(--bg-rgb), 0.85);
+  border: 1px solid rgba(var(--gold-rgb), 0.22);
   border-radius: 2px;
   font-family: var(--mono);
   font-size: 8px;
@@ -485,12 +485,12 @@ textarea::placeholder {
 
 .code-copy:hover {
   color: var(--gold-soft);
-  background: rgba(255, 201, 77, 0.16);
+  background: rgba(var(--gold-rgb), 0.16);
 }
 
 .code-copy.copied {
   color: var(--ice);
-  border-color: rgba(191, 239, 255, 0.45);
+  border-color: rgba(var(--ice-rgb), 0.45);
 }
 
 .message-body h1,
@@ -549,9 +549,9 @@ textarea::placeholder {
   width: 58px;
   height: 58px;
   margin-bottom: 10px;
-  border: 1px solid rgba(255, 201, 77, 0.4);
+  border: 1px solid rgba(var(--gold-rgb), 0.4);
   border-radius: 50%;
-  box-shadow: 0 0 38px rgba(255, 59, 47, 0.16), inset 0 0 22px rgba(255, 201, 77, 0.1);
+  box-shadow: 0 0 38px rgba(var(--accent-rgb), 0.16), inset 0 0 22px rgba(var(--gold-rgb), 0.1);
   animation: orbit-spin 9s linear infinite;
 }
 
@@ -559,7 +559,7 @@ textarea::placeholder {
   position: absolute;
   inset: 8px;
   content: "";
-  border: 1px dashed rgba(255, 59, 47, 0.45);
+  border: 1px dashed rgba(var(--accent-rgb), 0.45);
   border-radius: 50%;
 }
 
@@ -584,7 +584,7 @@ textarea::placeholder {
   position: relative;
   padding: 9px 16px 12px;
   border-top: 1px solid var(--border-soft);
-  background: linear-gradient(180deg, rgba(18, 7, 8, 0.9), rgba(8, 3, 4, 0.94));
+  background: linear-gradient(180deg, rgba(var(--bg-soft-rgb), 0.9), rgba(var(--bg-rgb), 0.94));
 }
 
 .typing-indicator {
@@ -597,9 +597,9 @@ textarea::placeholder {
   gap: 6px;
   padding: 4px 10px;
   color: var(--gold);
-  background: rgba(14, 6, 7, 0.92);
+  background: rgba(var(--bg-soft-rgb), 0.92);
   border-radius: 99px;
-  box-shadow: inset 0 0 0 1px rgba(255, 201, 77, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(var(--gold-rgb), 0.22);
   font-family: var(--mono);
   font-size: 8px;
   letter-spacing: 0.12em;
@@ -635,7 +635,7 @@ body[data-status="processing"] .typing-indicator {
   50% {
     opacity: 1;
     transform: translateY(-2px);
-    box-shadow: 0 0 8px rgba(255, 59, 47, 0.6);
+    box-shadow: 0 0 8px rgba(var(--accent-rgb), 0.6);
   }
 }
 
@@ -649,18 +649,18 @@ body[data-status="processing"] .typing-indicator {
 .quick-actions button {
   padding: 5px 10px;
   color: var(--muted);
-  background: rgba(255, 201, 77, 0.04);
+  background: rgba(var(--gold-rgb), 0.04);
   border-radius: 2px;
   clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 0 100%);
-  box-shadow: inset 0 0 0 1px rgba(255, 201, 77, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(var(--gold-rgb), 0.16);
   font-family: var(--mono);
   font-size: 9px;
 }
 
 .quick-actions button:hover {
   color: var(--gold-soft);
-  background: rgba(255, 59, 47, 0.12);
-  box-shadow: inset 0 0 0 1px rgba(255, 201, 77, 0.4), 0 0 14px rgba(255, 59, 47, 0.12);
+  background: rgba(var(--accent-rgb), 0.12);
+  box-shadow: inset 0 0 0 1px rgba(var(--gold-rgb), 0.4), 0 0 14px rgba(var(--accent-rgb), 0.12);
 }
 
 .composer-row {
@@ -685,7 +685,7 @@ body[data-status="processing"] .typing-indicator {
   padding: 12px 14px;
   resize: vertical;
   color: var(--text);
-  background: rgba(10, 4, 5, 0.8);
+  background: rgba(var(--bg-rgb), 0.8);
   border: 1px solid var(--border);
   border-radius: 4px;
   outline: 0;
@@ -695,7 +695,7 @@ body[data-status="processing"] .typing-indicator {
 
 #chat-input:focus {
   border-color: var(--gold);
-  box-shadow: 0 0 0 3px rgba(255, 201, 77, 0.08), 0 0 24px rgba(255, 59, 47, 0.08);
+  box-shadow: 0 0 0 3px rgba(var(--gold-rgb), 0.08), 0 0 24px rgba(var(--accent-rgb), 0.08);
 }
 
 .composer-buttons {
@@ -750,7 +750,7 @@ body[data-status="processing"] .typing-indicator {
   font-size: 15px;
   font-weight: 700;
   letter-spacing: 0.1em;
-  text-shadow: 0 0 16px rgba(255, 201, 77, 0.3);
+  text-shadow: 0 0 16px rgba(var(--gold-rgb), 0.3);
 }
 
 .context-status-main small {
@@ -764,7 +764,7 @@ body[data-status="processing"] .typing-indicator {
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  background: conic-gradient(from 0deg, transparent, rgba(255, 201, 77, 0.55), transparent 62%);
+  background: conic-gradient(from 0deg, transparent, rgba(var(--gold-rgb), 0.55), transparent 62%);
   place-items: center;
   animation: ring-spin 6s linear infinite;
 }
@@ -854,7 +854,7 @@ body[data-status="processing"] .typing-indicator {
   grid-column: 1 / -1;
   height: 3px;
   overflow: hidden;
-  background: rgba(255, 201, 77, 0.08);
+  background: rgba(var(--gold-rgb), 0.08);
   border-radius: 99px;
 }
 
@@ -864,7 +864,7 @@ body[data-status="processing"] .typing-indicator {
   height: 100%;
   background: linear-gradient(90deg, var(--gold-dark), var(--gold), var(--accent));
   border-radius: inherit;
-  box-shadow: 0 0 8px rgba(255, 201, 77, 0.5);
+  box-shadow: 0 0 8px rgba(var(--gold-rgb), 0.5);
   transition: width 420ms ease;
 }
 
@@ -904,17 +904,17 @@ body[data-status="processing"] .typing-indicator {
   flex: 0 0 5px;
   background: var(--accent);
   border-radius: 50%;
-  box-shadow: 0 0 8px rgba(255, 59, 47, 0.6);
+  box-shadow: 0 0 8px rgba(var(--accent-rgb), 0.6);
 }
 
 .mini-item .mini-dot.success {
   background: var(--success);
-  box-shadow: 0 0 8px rgba(255, 201, 77, 0.6);
+  box-shadow: 0 0 8px rgba(var(--gold-rgb), 0.6);
 }
 
 .mini-item .mini-dot.error {
   background: var(--error);
-  box-shadow: 0 0 8px rgba(255, 42, 26, 0.6);
+  box-shadow: 0 0 8px rgba(var(--error-rgb), 0.6);
 }
 
 .mini-item .mini-text {
@@ -948,10 +948,10 @@ body[data-status="processing"] .typing-indicator {
   gap: 5px;
   padding: 11px;
   overflow: hidden;
-  background: linear-gradient(180deg, rgba(42, 18, 20, 0.8), rgba(14, 6, 7, 0.85));
+  background: linear-gradient(180deg, rgba(var(--card-rgb), 0.8), rgba(var(--bg-soft-rgb), 0.85));
   border-radius: 3px;
   clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%);
-  box-shadow: inset 0 0 0 1px var(--border-soft), inset 0 1px 0 rgba(255, 201, 77, 0.12);
+  box-shadow: inset 0 0 0 1px var(--border-soft), inset 0 1px 0 rgba(var(--gold-rgb), 0.12);
 }
 
 .metric-card::after {
@@ -1010,7 +1010,7 @@ body[data-status="processing"] .typing-indicator {
 .timeline-item {
   position: relative;
   padding: 9px 11px;
-  background: linear-gradient(180deg, rgba(34, 14, 16, 0.8), rgba(16, 7, 8, 0.85));
+  background: linear-gradient(180deg, rgba(var(--panel-alt-rgb), 0.8), rgba(var(--bg-soft-rgb), 0.85));
   border-radius: 3px;
   box-shadow: inset 0 0 0 1px var(--border-soft);
   animation: fade-up 180ms ease-out;
@@ -1026,22 +1026,22 @@ body[data-status="processing"] .typing-indicator {
   background: var(--panel);
   border: 1px solid var(--gold);
   border-radius: 50%;
-  box-shadow: 0 0 10px rgba(255, 201, 77, 0.5);
+  box-shadow: 0 0 10px rgba(var(--gold-rgb), 0.5);
 }
 
 .timeline-item.tool::before {
   border-color: var(--violet);
-  box-shadow: 0 0 10px rgba(255, 159, 67, 0.5);
+  box-shadow: 0 0 10px rgba(var(--violet-rgb), 0.5);
 }
 
 .timeline-item.answer::before {
   border-color: var(--success);
-  box-shadow: 0 0 10px rgba(255, 201, 77, 0.5);
+  box-shadow: 0 0 10px rgba(var(--gold-rgb), 0.5);
 }
 
 .timeline-item.error::before {
   border-color: var(--error);
-  box-shadow: 0 0 10px rgba(255, 42, 26, 0.55);
+  box-shadow: 0 0 10px rgba(var(--error-rgb), 0.55);
 }
 
 .timeline-head {
@@ -1116,7 +1116,7 @@ body[data-status="processing"] .typing-indicator {
   align-items: center;
   gap: 12px;
   padding: 10px 12px;
-  background: linear-gradient(180deg, rgba(34, 14, 16, 0.75), rgba(15, 6, 7, 0.8));
+  background: linear-gradient(180deg, rgba(var(--panel-alt-rgb), 0.75), rgba(var(--bg-soft-rgb), 0.8));
   border-radius: 3px;
   box-shadow: inset 0 0 0 1px var(--border-soft);
 }
@@ -1157,21 +1157,21 @@ body[data-status="processing"] .typing-indicator {
 .task-status.running,
 .task-status.queued {
   color: var(--accent-soft);
-  background: rgba(255, 59, 47, 0.1);
-  box-shadow: inset 0 0 0 1px rgba(255, 59, 47, 0.28);
+  background: rgba(var(--accent-rgb), 0.1);
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.28);
 }
 
 .task-status.done {
   color: var(--success);
-  background: rgba(255, 201, 77, 0.07);
-  box-shadow: inset 0 0 0 1px rgba(255, 201, 77, 0.24);
+  background: rgba(var(--gold-rgb), 0.07);
+  box-shadow: inset 0 0 0 1px rgba(var(--gold-rgb), 0.24);
 }
 
 .task-status.failed,
 .task-status.cancelled {
   color: var(--error);
-  background: rgba(255, 42, 26, 0.08);
-  box-shadow: inset 0 0 0 1px rgba(255, 42, 26, 0.24);
+  background: rgba(var(--error-rgb), 0.08);
+  box-shadow: inset 0 0 0 1px rgba(var(--error-rgb), 0.24);
 }
 
 .task-action {
@@ -1186,7 +1186,7 @@ body[data-status="processing"] .typing-indicator {
 
 .task-action:hover {
   color: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px rgba(255, 59, 47, 0.35);
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.35);
 }
 
 .command-toolbar {
@@ -1217,14 +1217,14 @@ body[data-status="processing"] .typing-indicator {
   padding: 9px 11px;
   color: var(--text);
   text-align: left;
-  background: rgba(28, 12, 13, 0.62);
+  background: rgba(var(--panel-rgb), 0.62);
   border-radius: 3px;
   box-shadow: inset 0 0 0 1px var(--border-soft);
 }
 
 .command-row:hover {
-  background: rgba(255, 59, 47, 0.09);
-  box-shadow: inset 0 0 0 1px rgba(255, 201, 77, 0.38), 0 0 18px rgba(255, 59, 47, 0.1);
+  background: rgba(var(--accent-rgb), 0.09);
+  box-shadow: inset 0 0 0 1px rgba(var(--gold-rgb), 0.38), 0 0 18px rgba(var(--accent-rgb), 0.1);
 }
 
 .command-row .command-icon {
@@ -1233,7 +1233,7 @@ body[data-status="processing"] .typing-indicator {
   height: 23px;
   flex: 0 0 23px;
   color: var(--gold);
-  background: rgba(255, 201, 77, 0.08);
+  background: rgba(var(--gold-rgb), 0.08);
   border-radius: 3px;
   font-family: var(--mono);
   font-size: 10px;
@@ -1271,10 +1271,10 @@ body[data-status="processing"] .typing-indicator {
   margin: 0;
   padding: 12px 14px;
   overflow: auto;
-  color: #e2b58f;
-  background: rgba(8, 3, 4, 0.72);
+  color: var(--muted);
+  background: rgba(var(--bg-rgb), 0.72);
   border-radius: 4px;
-  box-shadow: inset 0 0 0 1px var(--border-soft), inset 0 0 40px rgba(255, 59, 47, 0.03);
+  box-shadow: inset 0 0 0 1px var(--border-soft), inset 0 0 40px rgba(var(--accent-rgb), 0.03);
   font-family: var(--mono);
   font-size: 9px;
   line-height: 1.55;
@@ -1305,9 +1305,9 @@ body[data-status="processing"] .typing-indicator {
 
 .settings-card {
   padding: 14px;
-  background: linear-gradient(180deg, rgba(34, 14, 16, 0.72), rgba(15, 6, 7, 0.78));
+  background: linear-gradient(180deg, rgba(var(--panel-alt-rgb), 0.72), rgba(var(--bg-soft-rgb), 0.78));
   border-radius: 3px;
-  box-shadow: inset 0 0 0 1px var(--border-soft), inset 0 1px 0 rgba(255, 201, 77, 0.1);
+  box-shadow: inset 0 0 0 1px var(--border-soft), inset 0 1px 0 rgba(var(--gold-rgb), 0.1);
 }
 
 .settings-card h2 {
@@ -1350,7 +1350,7 @@ body[data-status="processing"] .typing-indicator {
 .palette-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(4, 0, 1, 0.72);
+  background: rgba(var(--bg-rgb), 0.72);
   backdrop-filter: blur(7px);
 }
 
@@ -1361,10 +1361,10 @@ body[data-status="processing"] .typing-indicator {
   max-height: 62vh;
   flex-direction: column;
   overflow: hidden;
-  background: linear-gradient(180deg, rgba(32, 13, 14, 0.97), rgba(12, 5, 6, 0.98));
+  background: linear-gradient(180deg, rgba(var(--panel-rgb), 0.97), rgba(var(--bg-rgb), 0.98));
   border: 1px solid var(--border);
   border-radius: 5px;
-  box-shadow: 0 34px 100px rgba(0, 0, 0, 0.7), 0 0 60px rgba(255, 59, 47, 0.12);
+  box-shadow: 0 34px 100px rgba(0, 0, 0, 0.7), 0 0 60px rgba(var(--accent-rgb), 0.12);
 }
 
 .palette-box::before {
@@ -1435,7 +1435,7 @@ body[data-status="processing"] .typing-indicator {
 .palette-item:hover,
 .palette-item.active {
   color: var(--text);
-  background: linear-gradient(90deg, rgba(255, 59, 47, 0.18), rgba(255, 201, 77, 0.06));
+  background: linear-gradient(90deg, rgba(var(--accent-rgb), 0.18), rgba(var(--gold-rgb), 0.06));
   box-shadow: inset 2px 0 0 var(--gold);
 }
 
@@ -1477,7 +1477,7 @@ body[data-status="processing"] .typing-indicator {
 .toast {
   padding: 10px 12px;
   color: var(--text);
-  background: linear-gradient(180deg, rgba(32, 13, 14, 0.97), rgba(14, 6, 7, 0.97));
+  background: linear-gradient(180deg, rgba(var(--panel-rgb), 0.97), rgba(var(--bg-soft-rgb), 0.97));
   border-radius: 3px;
   clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%);
   box-shadow: inset 3px 0 0 var(--gold), inset 0 0 0 1px var(--border), var(--shadow);
@@ -1536,7 +1536,7 @@ body[data-status="processing"] .typing-indicator {
 
 #mic-button.recording {
   color: var(--error);
-  box-shadow: inset 0 0 0 1px rgba(255, 42, 26, 0.55), 0 0 18px rgba(255, 42, 26, 0.25);
+  box-shadow: inset 0 0 0 1px rgba(var(--error-rgb), 0.55), 0 0 18px rgba(var(--error-rgb), 0.25);
   animation: mic-pulse 1s ease-in-out infinite;
 }
 

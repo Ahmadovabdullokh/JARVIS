@@ -90,6 +90,7 @@ public class MainActivity extends Activity {
     private TextView bannerText;
     private TextView statusDot;
     private TextView statusText;
+    private TextView titleView;
     private TextView modeChip;
     private TextView typing;
     private TextView micButton;
@@ -113,6 +114,8 @@ public class MainActivity extends Activity {
     private JSONArray tasks = new JSONArray();
     private int partialIndex = -1;
     private String statusLabel = "OFFLINE";
+    private String characterName = "JARVIS";
+    private String characterBrand = "J.A.R.V.I.S.";
 
     private boolean recording = false;
     private MediaRecorder recorder;
@@ -345,13 +348,13 @@ public class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         titleBox.setLayoutParams(titleParams);
 
-        TextView title = new TextView(this);
-        title.setText("J.A.R.V.I.S.");
-        title.setTextColor(ACCENT);
-        title.setTextSize(18);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setLetterSpacing(0.12f);
-        titleBox.addView(title);
+        titleView = new TextView(this);
+        titleView.setText(characterBrand);
+        titleView.setTextColor(ACCENT);
+        titleView.setTextSize(18);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        titleView.setLetterSpacing(0.12f);
+        titleBox.addView(titleView);
 
         LinearLayout statusRow = new LinearLayout(this);
         statusRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -385,6 +388,18 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         chipParams.setMargins(0, 0, dp(8), 0);
         top.addView(modeChip, chipParams);
+
+        TextView callButton = new TextView(this);
+        callButton.setText("📞");
+        callButton.setTextSize(17);
+        callButton.setTextColor(Color.WHITE);
+        callButton.setGravity(Gravity.CENTER);
+        callButton.setBackground(rounded(GREEN, 8));
+        callButton.setOnClickListener(v -> startOutgoingCall());
+        LinearLayout.LayoutParams callParams = new LinearLayout.LayoutParams(
+                dp(40), dp(40));
+        callParams.setMargins(0, 0, dp(8), 0);
+        top.addView(callButton, callParams);
 
         TextView menuButton = new TextView(this);
         menuButton.setText("⋮");
@@ -509,6 +524,8 @@ public class MainActivity extends Activity {
         popup.getMenu().add(0, 5, 4, "Переподключить");
         popup.getMenu().add(0, 6, 5, "Камера");
         popup.getMenu().add(0, 7, 6, "Сканировать QR");
+        popup.getMenu().add(0, 8, 7, "Звонки: разрешения");
+        popup.getMenu().add(0, 9, 8, "Позвонить " + characterName);
         popup.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 1:
@@ -533,6 +550,12 @@ public class MainActivity extends Activity {
                 case 7:
                     startActivityForResult(new Intent(
                             this, QrScanActivity.class), REQ_SCAN);
+                    return true;
+                case 8:
+                    CallController.openCallSettings(this);
+                    return true;
+                case 9:
+                    startOutgoingCall();
                     return true;
                 default:
                     return false;
@@ -706,6 +729,27 @@ public class MainActivity extends Activity {
     }
 
     private void applyBootstrap(JSONObject boot) {
+        JSONObject character = boot.optJSONObject("character");
+        if (character != null) {
+            String name = character.optString("name", "").trim();
+            if (!name.isEmpty()) {
+                characterName = name;
+            }
+            JSONObject uiTheme = character.optJSONObject("ui");
+            String brand = uiTheme == null ? "" : uiTheme.optString("brand", "");
+            if (!brand.trim().isEmpty()) {
+                characterBrand = brand.trim();
+            }
+            if (titleView != null) {
+                titleView.setText(characterBrand);
+            }
+            if (input != null) {
+                input.setHint("Сообщение " + characterName + "…");
+            }
+            if (typing != null) {
+                typing.setText(characterName + " печатает…");
+            }
+        }
         String serverMode = boot.optString("chat_mode", "");
         if (!serverMode.isEmpty()) {
             setMode(serverMode, false);
@@ -869,7 +913,7 @@ public class MainActivity extends Activity {
 
     private void showTyping(boolean show) {
         ui.removeCallbacks(hideTyping);
-        typing.setText("JARVIS печатает…");
+        typing.setText(characterName + " печатает…");
         typing.setVisibility(show ? View.VISIBLE : View.GONE);
         if (show) {
             ui.postDelayed(hideTyping, 90_000L);
@@ -951,13 +995,54 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void startOutgoingCall() {
+        if (recording) {
+            Toast.makeText(this, "Сначала завершите запись голоса",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!online) {
+            Toast.makeText(this, "Нет связи с " + characterName,
+                    Toast.LENGTH_SHORT).show();
+            connect();
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            Toast.makeText(this, "Разрешите доступ к микрофону для звонка",
+                    Toast.LENGTH_SHORT).show();
+            requestPermissions();
+            return;
+        }
+        flashActivity("Звоню " + characterName + "…");
+        io.execute(() -> {
+            try {
+                JSONObject response = JarvisApi.startOutgoingCall(
+                        getApplicationContext());
+                JSONObject call = response.optJSONObject("call");
+                if (call == null) {
+                    throw new IOException("сервер не вернул данные звонка");
+                }
+                ui.post(() -> CallController.get(this).onServerCall(call));
+            } catch (Exception error) {
+                final String message = friendly(error);
+                ui.post(() -> {
+                    Toast.makeText(this, "Не удалось позвонить: " + message,
+                            Toast.LENGTH_LONG).show();
+                    flashActivity("Звонок не удался");
+                });
+            }
+        });
+    }
+
     private void sendMessage() {
         String text = input.getText().toString().trim();
         if (text.isEmpty()) {
             return;
         }
         if (!online) {
-            Toast.makeText(this, "Нет связи с JARVIS", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Нет связи с " + characterName,
+                    Toast.LENGTH_SHORT).show();
             connect();
             return;
         }

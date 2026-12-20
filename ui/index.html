@@ -67,18 +67,20 @@
       });
     })();
   </script>
-  <link rel="stylesheet" href="css/fonts.css?v=20261125b">
-  <link rel="stylesheet" href="css/tokens.css?v=20261125b">
-  <link rel="stylesheet" href="css/base.css?v=20261125b">
-  <link rel="stylesheet" href="css/layout.css?v=20261125b">
-  <link rel="stylesheet" href="css/components.css?v=20261125b">
-  <link rel="stylesheet" href="css/pages.css?v=20261125b">
+  <link rel="stylesheet" href="css/fonts.css?v=20261220a">
+  <link rel="stylesheet" href="css/tokens.css?v=20261220a">
+  <link rel="stylesheet" href="css/themes.css?v=20261220a">
+  <link rel="stylesheet" href="css/base.css?v=20261220a">
+  <link rel="stylesheet" href="css/layout.css?v=20261220a">
+  <link rel="stylesheet" href="css/components.css?v=20261220a">
+  <link rel="stylesheet" href="css/pages.css?v=20261220a">
+  <link rel="stylesheet" href="css/call.css?v=20261220b">
 </head>
 <body>
   <div class="boot-splash" id="boot-splash">
     <div class="boot-reactor"><i></i><i></i><i></i><i></i></div>
-    <div class="boot-name">J.A.R.V.I.S.</div>
-    <div class="boot-sub">Инициализация систем · Mark X</div>
+    <div class="boot-name" data-char-field="brand">J.A.R.V.I.S.</div>
+    <div class="boot-sub" data-char-field="boot_sub">Инициализация систем · Mark X</div>
     <div class="boot-bar"><span></span></div>
   </div>
   <div class="camera-backdrop" id="camera-backdrop" aria-hidden="true">
@@ -101,8 +103,8 @@
           <path class="emblem-inner" d="M12 3.6l7.3 13H4.7z"/>
           <circle class="emblem-core" cx="12" cy="12" r="2.5"/>
         </svg>
-        <span class="brand-name">J.A.R.V.I.S.</span>
-        <span class="brand-version">MK X</span>
+        <span class="brand-name" data-char-field="brand">J.A.R.V.I.S.</span>
+        <span class="brand-version" data-char-field="version">MK X</span>
       </div>
       <div class="titlebar-live">
         <span class="status-dot" id="top-status-dot"></span>
@@ -204,7 +206,7 @@
           <div class="page-head">
             <div>
               <span class="eyebrow">КАНАЛ СВЯЗИ</span>
-              <h1>Чат с JARVIS</h1>
+              <h1 data-char-field="chat_title">Чат с JARVIS</h1>
               <p>Задача словами, голосом или готовой командой.</p>
             </div>
             <div class="page-head-actions">
@@ -218,11 +220,11 @@
             <div class="message-list" id="message-list"></div>
             <div class="chat-empty" id="chat-empty">
               <span class="empty-orbit"></span>
-              <b>Все системы в норме, сэр.</b>
+              <b data-char-field="greeting">Все системы в норме, сэр.</b>
               <p>Напишите задачу или выберите быстрый сценарий ниже.</p>
             </div>
             <div class="composer">
-              <div class="typing-indicator" aria-hidden="true"><i></i><i></i><i></i>JARVIS ОБРАБАТЫВАЕТ</div>
+              <div class="typing-indicator" aria-hidden="true"><i></i><i></i><i></i><span data-char-field="typing">JARVIS ОБРАБАТЫВАЕТ</span></div>
               <div class="quick-actions" id="quick-actions">
                 <button data-prompt="Открой текущий проект в VS Code и проверь его на ошибки">VS CODE</button>
                 <button data-prompt="Проверь код текущего проекта, исправь найденные ошибки и запусти тесты">АГЕНТ КОДА</button>
@@ -569,10 +571,28 @@
 
             <div class="settings-card">
               <h2>Голос</h2>
+              <label class="field">
+                <span>Персонаж</span>
+                <select id="set-character" class="select"></select>
+              </label>
               <label class="field"><span>stt_noise_adapt_k</span><input id="set-noise-k" class="input" type="number" step="0.1"></label>
               <label class="field"><span>max_speech_seconds</span><input id="set-max-speech" class="input" type="number" step="0.1"></label>
               <label class="field"><span>silence_duration</span><input id="set-silence" class="input" type="number" step="0.1"></label>
               <label class="check-line"><input type="checkbox" id="set-speak-text"> Озвучивать ответы на текст</label>
+            </div>
+
+            <div class="settings-card">
+              <h2>Звонки</h2>
+              <label class="check-line"><input type="checkbox" id="set-calls-enabled"> Звонки-уведомления включены</label>
+              <label class="check-line"><input type="checkbox" id="set-calls-task-done"> Звонить при завершении фоновых задач</label>
+              <label class="check-line"><input type="checkbox" id="set-calls-task-failed"> Звонить при ошибке фоновой задачи</label>
+              <label class="check-line"><input type="checkbox" id="set-calls-schedule"> Звонить после заданий планировщика</label>
+              <label class="check-line"><input type="checkbox" id="set-calls-desktop"> Показывать звонок на ПК</label>
+              <label class="check-line"><input type="checkbox" id="set-calls-android"> Звонок в Android-приложении</label>
+              <label class="check-line"><input type="checkbox" id="set-calls-result"> Зачитывать краткий результат</label>
+              <label class="check-line"><input type="checkbox" id="set-calls-vibrate"> Вибрация на телефоне</label>
+              <button class="ghost-button wide" id="test-call">Проверить звонок</button>
+              <p class="camera-hint">Скажите JARVIS: «позвони мне, когда закончишь» или попросите «позвони мне через 10 минут».</p>
             </div>
 
             <div class="settings-card">
@@ -641,7 +661,7 @@
       <span id="footer-connection">Соединение: установка…</span>
       <span id="footer-mode">Режим: tasks</span>
       <span id="footer-uptime">UI uptime: 0s</span>
-      <span id="footer-version">JARVIS MK X · WebView2</span>
+      <span id="footer-version" data-char-field="footer">JARVIS MK X · WebView2</span>
     </footer>
   </div>
 
@@ -658,12 +678,45 @@
     </div>
   </div>
 
+  <div class="call-overlay hidden" id="call-overlay" role="dialog" aria-modal="true" aria-label="Звонок JARVIS">
+    <div class="call-card">
+      <div class="call-eyebrow"><span class="call-dot"></span><span id="call-brand">J.A.R.V.I.S.</span></div>
+      <div class="call-avatar-wrap">
+        <span class="call-ring"></span>
+        <span class="call-ring call-ring-2"></span>
+        <div class="call-avatar" id="call-avatar">J</div>
+      </div>
+      <div class="call-caller" id="call-caller">JARVIS</div>
+      <div class="call-status" id="call-status">Входящий звонок…</div>
+      <div class="call-timer" id="call-timer" hidden>00:00</div>
+      <div class="call-message" id="call-message" hidden></div>
+      <div class="call-actions" id="call-actions">
+        <button class="call-action call-decline" id="call-decline" type="button">
+          <span class="call-action-icon">✕</span>
+          <span class="call-action-label">Отклонить</span>
+        </button>
+        <button class="call-action call-answer" id="call-answer" type="button">
+          <span class="call-action-icon">📞</span>
+          <span class="call-action-label">Ответить</span>
+        </button>
+      </div>
+      <div class="call-incall-actions" id="call-incall-actions" hidden>
+        <button class="call-action call-end" id="call-end" type="button">
+          <span class="call-action-icon">✕</span>
+          <span class="call-action-label">Завершить</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
   <div class="toasts" id="toasts"></div>
 
-  <script src="js/api.js?v=20261125b"></script>
-  <script src="js/utils.js?v=20261125b"></script>
-  <script src="js/reactor.js?v=20261125b"></script>
-  <script src="js/app.js?v=20261125b"></script>
+  <script src="js/api.js?v=20261220b"></script>
+  <script src="js/utils.js?v=20261220b"></script>
+  <script src="js/theme.js?v=20261220b"></script>
+  <script src="js/reactor.js?v=20261220b"></script>
+  <script src="js/call.js?v=20261220b"></script>
+  <script src="js/app.js?v=20261220b"></script>
   <script>
     setTimeout(function () {
       try {

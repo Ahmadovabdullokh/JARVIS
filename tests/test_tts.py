@@ -95,6 +95,45 @@ class TTSTests(unittest.TestCase):
             ],
         )
 
+    def test_female_character_uses_female_fallback_chain(self):
+        tts = TTS(
+            voice="en-US-AvaMultilingualNeural",
+            voices=["en-US-AvaMultilingualNeural"],
+            gender="female",
+        )
+
+        self.assertEqual(tts.gender, "female")
+        self.assertEqual(
+            tts.voices,
+            [
+                "en-US-AvaMultilingualNeural",
+                "en-US-EmmaMultilingualNeural",
+            ],
+        )
+
+    def test_configure_switches_voice_without_restart(self):
+        tts = TTS()
+
+        tts.configure(
+            voice="en-US-AvaMultilingualNeural",
+            voices=["en-US-AvaMultilingualNeural"],
+            pitch="+25Hz",
+            rate=185,
+            gender="female",
+            fallback_voices=["en-US-EmmaMultilingualNeural"],
+        )
+
+        self.assertEqual(tts.voice, "en-US-AvaMultilingualNeural")
+        self.assertEqual(tts.pitch, "+25Hz")
+        self.assertEqual(tts.gender, "female")
+        self.assertEqual(
+            tts.voices,
+            [
+                "en-US-AvaMultilingualNeural",
+                "en-US-EmmaMultilingualNeural",
+            ],
+        )
+
     def test_failed_voice_is_skipped_on_next_utterance(self):
         tts = TTS(
             voice="en-US-AndrewMultilingualNeural",

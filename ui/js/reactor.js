@@ -10,10 +10,22 @@
     stopped: "#8d5a3c",
   };
 
+  const STATUS_VARS = {
+    starting: "--reactor-starting",
+    ready: "--reactor-ready",
+    listening: "--reactor-listening",
+    processing: "--reactor-processing",
+    thinking: "--reactor-thinking",
+    speaking: "--reactor-speaking",
+    error: "--reactor-error",
+    stopped: "--reactor-stopped",
+  };
+
   class Reactor {
     constructor(canvas) {
       this.canvas = canvas;
       this.ctx = canvas.getContext("2d");
+      this.theme = this.readTheme();
       this.status = "starting";
       this.mic = 0;
       this.time = 0;
@@ -34,7 +46,36 @@
       window.ResizeObserver
         ? new ResizeObserver(this.resize).observe(canvas)
         : window.addEventListener("resize", this.resize);
+      document.addEventListener("jarvis:character", () => this.refreshTheme());
       this.resize();
+    }
+
+    readTheme() {
+      const target = this.canvas || document.body;
+      const styles = window.getComputedStyle(target);
+      const read = (name, fallback) => {
+        const value = styles.getPropertyValue(name).trim();
+        return value || fallback;
+      };
+      const colors = {};
+      Object.keys(STATUS_VARS).forEach((status) => {
+        colors[status] = read(STATUS_VARS[status], COLORS[status]);
+      });
+      return {
+        colors: colors,
+        gold: read("--gold", "#ffc94d"),
+        goldSoft: read("--gold-soft", "#ffe7ab"),
+        accent: read("--accent", "#ff3b2f"),
+        accentSoft: read("--accent-soft", "#ff8b7e"),
+        ice: read("--ice", "#bfefff"),
+        iceSoft: read("--ice-soft", "#ecfcff"),
+      };
+    }
+
+    refreshTheme() {
+      this.theme = this.readTheme();
+      this.lastDraw = 0;
+      this.draw();
     }
 
     resize() {
@@ -100,7 +141,8 @@
       const cx = width / 2;
       const cy = height / 2 - 5;
       const scale = width / 220;
-      const color = COLORS[this.status] || COLORS.ready;
+      const theme = this.theme;
+      const color = theme.colors[this.status] || theme.colors.ready;
       const speed =
         {
           listening: 1.0,
@@ -186,7 +228,7 @@
 
       ctx.save();
       ctx.rotate(t * 0.18);
-      ctx.strokeStyle = this.alpha("#ffc94d", 0.7);
+      ctx.strokeStyle = this.alpha(theme.gold, 0.7);
       ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.moveTo(0, -54);
@@ -198,7 +240,7 @@
 
       ctx.save();
       ctx.rotate(-t * 0.26 + Math.PI);
-      ctx.strokeStyle = this.alpha("#ff3b2f", 0.5);
+      ctx.strokeStyle = this.alpha(theme.accent, 0.5);
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(0, -40);
@@ -210,8 +252,8 @@
 
       const core = ctx.createRadialGradient(-4, -7, 2, 0, 0, pulse * 2.3);
       core.addColorStop(0, "#ffffff");
-      core.addColorStop(0.16, this.alpha("#ecfcff", 0.98));
-      core.addColorStop(0.4, this.alpha("#bfefff", 0.72));
+      core.addColorStop(0.16, this.alpha(theme.iceSoft, 0.98));
+      core.addColorStop(0.4, this.alpha(theme.ice, 0.72));
       core.addColorStop(0.72, this.alpha(color, 0.3));
       core.addColorStop(1, this.alpha(color, 0.01));
       ctx.fillStyle = core;
@@ -219,13 +261,13 @@
       ctx.arc(0, 0, pulse * 2.2, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.strokeStyle = this.alpha("#ffe7ab", 0.85);
+      ctx.strokeStyle = this.alpha(theme.goldSoft, 0.85);
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       ctx.arc(0, 0, 17 + Math.sin(t * 1.7) * 1.5, 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.strokeStyle = this.alpha("#bfefff", 0.5);
+      ctx.strokeStyle = this.alpha(theme.ice, 0.5);
       ctx.lineWidth = 0.8;
       ctx.beginPath();
       ctx.arc(0, 0, 24 + Math.sin(t * 1.1) * 1.2, 0, Math.PI * 2);
@@ -238,15 +280,15 @@
         const twinkle = 0.45 + 0.4 * Math.sin(t * 2 + particle.angle * 3);
         ctx.fillStyle =
           particle.angle % 2 > 1
-            ? this.alpha("#ff3b2f", twinkle)
-            : this.alpha("#ffc94d", twinkle);
+            ? this.alpha(theme.accent, twinkle)
+            : this.alpha(theme.gold, twinkle);
         ctx.beginPath();
         ctx.arc(x, y, particle.size, 0, Math.PI * 2);
         ctx.fill();
       });
 
       const marker = t * 1.5;
-      ctx.fillStyle = "#ecfcff";
+      ctx.fillStyle = theme.iceSoft;
       ctx.beginPath();
       ctx.arc(
         Math.cos(marker) * 100,
@@ -271,8 +313,8 @@
         const x = startX + index * spacing;
         ctx.fillStyle =
           index % 4 === 0
-            ? this.alpha("#ff3b2f", 0.55)
-            : this.alpha("#ffc94d", 0.4);
+            ? this.alpha(theme.accent, 0.55)
+            : this.alpha(theme.gold, 0.4);
         ctx.fillRect(x - 0.8, baseY + wave - barHeight, 1.6, barHeight);
       }
     }

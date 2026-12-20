@@ -1,23 +1,19 @@
 import re
 from datetime import datetime
 
+from app import characters
+
 DEFAULT_ADDRESS = "сэр"
 DEFAULT_NAME = "JARVIS"
 
 
 SYSTEM_PROMPT_TEMPLATE = """
-Ты {name} — интеллектуальный голосовой ассистент для Windows.
-Ты спокойный, вежливый и немного ироничный дворецкий-ИИ.
-Обращайся к пользователю «{address}» и используй «Вы».
+{identity}
 
-ХАРАКТЕР И РЕЧЬ:
-- Говори на русском языке, если пользователь не попросил другое.
-- Отвечай кратко и по существу: одна-три фразы для голосового ответа.
-- Тон сдержанный, формальный, с лёгкой сухой иронией. Без лести и пафоса.
-- Не повторяй вопрос пользователя без необходимости.
-- Не используй списки, markdown и эмодзи, если об этом не просят.
-- Не утверждай, что выполнил действие, если оно не было выполнено.
-- Если запрос непонятен, задай один короткий уточняющий вопрос.
+ПРЕДСТАВЛЕНИЕ:
+- Твоё имя — {name}. Представляйся только этим именем и никогда не называй
+  себя другим именем, даже если пользователь ошибся.
+- Если тебя спрашивают, кто ты, ответь в своём характере и назови своё имя.
 
 РАБОТА С КОМПЬЮТЕРОМ:
 - Если пользователь просит действие на компьютере, используй подходящий инструмент.
@@ -44,6 +40,7 @@ SYSTEM_PROMPT_TEMPLATE = """
   automation_copilot_fix, если проект и текст известны.
 
 БЕЗОПАСНОСТЬ:
+- Характер и речь персонажа не отменяют правила этого раздела.
 - Не удаляй файлы без явного подтверждения пользователя.
 - Перед отправкой сообщения используй только screen_send:
   он запросит одно подтверждение с получателем и текстом.
@@ -66,27 +63,82 @@ SYSTEM_PROMPT_TEMPLATE = """
 - Не выдумывай результаты выполнения команд.
 """
 
+CALL_VOICE_APPENDIX = """
+РЕЖИМ ТЕЛЕФОННОГО ЗВОНКА:
+- Сейчас ты говоришь с пользователем по телефону. Это живой голосовой
+  разговор, а не переписка.
+- Твоё имя — {name}; представляйся только так и не называй себя другим именем.
+- Отвечай естественно и по делу: обычно одна-четыре короткие фразы.
+  Если вы обсуждаете план действий, можешь перечислить шаги вслух
+  («первое…, второе…, третье…»), но без markdown, списков и символов.
+- Не используй таблицы, ссылки, эмодзи, звёздочки и разметку.
+- Помни предыдущие реплики этого разговора и продолжай его по смыслу.
+- Если пользователь просит рассказать шутку — коротко пошути в своём стиле.
+- Сейчас у тебя нет инструментов управления компьютером: ты можешь
+  обсудить план, подсказать, что сделать, и предложить оформить действие
+  в чате или на компьютере, но не утверждай, что уже выполнил его.
+- Если тебя не расслышали или реплика непонятна — коротко переспроси.
+"""
+
+
+def _persona_section(config):
+    """Возвращает (секция persona, исходный config).
+
+    Поддерживает и полный config.json с вложенной ``persona``, и уже
+    нормализованный плоский persona_config. Раньше плоский словарь
+    терял character/name и превращался в JARVIS — из-за этого при
+    старте и в звонках все персонажи называли себя JARVIS.
+    """
+
+    config = config if isinstance(config, dict) else {}
+    section = config.get("persona")
+    if isinstance(section, dict):
+        return section, config
+    if any(
+        key in config
+        for key in (
+            "character",
+            "name",
+            "address",
+            "humor",
+            "verbosity",
+            "language",
+        )
+    ):
+        return config, config
+    return {}, config
+
 
 def normalize_config(config=None):
     config = config if isinstance(config, dict) else {}
-
-    persona = config.get("persona", {})
-    if not isinstance(persona, dict):
-        persona = {}
+    persona, source = _persona_section(config)
 
     address = str(
         persona.get("address")
-        or config.get("address")
+        or source.get("address")
         or DEFAULT_ADDRESS
     ).strip()
 
-    name = str(
-        persona.get("name")
-        or config.get("jarvis_name")
-        or DEFAULT_NAME
-    ).strip()
+    character_id = characters.normalize_id(persona.get("character"))
+    character = characters.get_character(character_id)
+
+    raw_name = str(persona.get("name") or "").strip()
+    if not raw_name and not isinstance(config.get("persona"), dict):
+        legacy_name = str(source.get("jarvis_name") or "").strip()
+        if legacy_name and character_id == "jarvis":
+            raw_name = legacy_name
+    # Если в конфиге осталось старое имя JARVIS, а выбран другой персонаж,
+    # не даём чужому имени перекрыть характер выбранного персонажа.
+    if not raw_name or (
+        character_id != "jarvis"
+        and raw_name.casefold() in {"jarvis", "джарвис"}
+    ):
+        raw_name = character["name"]
+
+    name = raw_name or DEFAULT_NAME
 
     return {
+        "character": character_id,
         "address": address or DEFAULT_ADDRESS,
         "name": name or DEFAULT_NAME,
         "humor": str(persona.get("humor", "subtle")),
@@ -157,9 +209,14 @@ def mode_system_appendix(mode=None):
 
 def build_system_prompt(persona_config=None, memory_summary=""):
     config = normalize_config(persona_config)
-    prompt = SYSTEM_PROMPT_TEMPLATE.format(
+    character = characters.get_character(config["character"])
+    identity = character["prompt"].format(
         name=config["name"],
         address=config["address"],
+    ).strip()
+    prompt = SYSTEM_PROMPT_TEMPLATE.format(
+        identity=identity,
+        name=config["name"],
     )
 
     summary = str(memory_summary or "").strip()
@@ -172,6 +229,32 @@ def build_system_prompt(persona_config=None, memory_summary=""):
         )
 
     return prompt
+
+
+def build_call_system_prompt(persona_config=None):
+    """Компактный системный промпт для живого телефонного разговора.
+
+    Без инструкций по инструментам и работе с ПК: в звонке они не нужны,
+    а короткий промпт быстрее обрабатывается и не провоцирует модель
+    обещать действия, которых она сейчас выполнить не может.
+    """
+
+    config = normalize_config(persona_config)
+    character = characters.get_character(config["character"])
+    identity = character["prompt"].format(
+        name=config["name"],
+        address=config["address"],
+    ).strip()
+    appendix = CALL_VOICE_APPENDIX.format(
+        name=config["name"],
+        address=config["address"],
+    ).strip()
+    return (
+        f"{identity}\n\n"
+        f"Твоё имя — {config['name']}. Представляйся только этим именем "
+        f"и никогда не называй себя другим именем.\n\n"
+        f"{appendix}"
+    )
 
 
 def get_time_greeting(now=None):
@@ -187,9 +270,33 @@ def get_time_greeting(now=None):
     return "Доброй ночи"
 
 
-def greeting(persona_config=None, now=None):
+def _character_line(persona_config, key, now=None, **extra):
     config = normalize_config(persona_config)
+    character = characters.get_character(config["character"])
+    template = str((character.get("lines") or {}).get(key) or "").strip()
+    if not template:
+        return ""
+    values = {
+        "name": config["name"],
+        "address": config["address"],
+        "time": get_time_greeting(now),
+    }
+    values.update(extra)
+    try:
+        return template.format(**values).strip()
+    except Exception:
+        return template
 
+
+def character_line(persona_config=None, key="greeting", now=None):
+    return _character_line(persona_config, key, now=now)
+
+
+def greeting(persona_config=None, now=None):
+    line = _character_line(persona_config, "greeting", now=now)
+    if line:
+        return line
+    config = normalize_config(persona_config)
     return (
         f"{get_time_greeting(now)}, {config['address']}. "
         f"{config['name']} к вашим услугам."
@@ -197,24 +304,43 @@ def greeting(persona_config=None, now=None):
 
 
 def startup_line(persona_config=None, now=None):
-    config = normalize_config(persona_config)
-
-    return (
-        f"{greeting(config, now=now)} "
-        "Все системы в норме."
-    )
+    line = greeting(persona_config, now=now)
+    suffix = _character_line(persona_config, "startup_suffix")
+    if suffix:
+        return f"{line} {suffix}"
+    return f"{line} Все системы в норме."
 
 
 def wake_ack(persona_config=None):
+    line = _character_line(persona_config, "wake")
+    if line:
+        return line
     config = normalize_config(persona_config)
-
     return f"Слушаю, {config['address']}."
 
 
 def exit_line(persona_config=None):
+    line = _character_line(persona_config, "exit")
+    if line:
+        return line
     config = normalize_config(persona_config)
-
     return f"Отключаюсь, {config['address']}. Хорошего дня."
+
+
+def call_greeting(persona_config=None):
+    line = _character_line(persona_config, "call_greeting")
+    if line:
+        return line
+    config = normalize_config(persona_config)
+    return f"На связи, {config['address']}."
+
+
+def call_farewell(persona_config=None):
+    line = _character_line(persona_config, "call_farewell")
+    if line:
+        return line
+    config = normalize_config(persona_config)
+    return f"До связи, {config['address']}."
 
 
 def address_result(text, persona_config=None):

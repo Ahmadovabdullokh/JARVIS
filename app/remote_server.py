@@ -157,6 +157,13 @@ READ_ONLY_METHODS = {
 LOCAL_ONLY_METHODS = {
     "get_pairing",
     "save_settings",
+    "set_character",
+    "get_call_settings",
+    "save_call_settings",
+    "test_call",
+    "call_answer",
+    "call_decline",
+    "call_end",
     "open_path",
     "reload_plugins",
     # Управление remote/tunnel — только с ПК, иначе телефон
@@ -862,6 +869,126 @@ def make_handler(bridge, token, allowed_methods=None):
                 else:
                     self._reject()
                 return
+            if path == "/call/events":
+                raw_after = (query.get("after") or [None])[0]
+                try:
+                    after = int(raw_after) if raw_after is not None else None
+                except (TypeError, ValueError):
+                    after = None
+                raw_wait = (query.get("wait") or ["25"])[0]
+                try:
+                    wait = max(0.0, min(30.0, float(raw_wait)))
+                except (TypeError, ValueError):
+                    wait = 25.0
+                from app import call_service
+
+                state = call_service.wait_for_change(after, timeout=wait)
+                self._send_json({"ok": True, **state})
+                return
+            if path.startswith("/call/tts/"):
+                from app import call_service
+
+                name = path.rsplit("/", 1)[-1]
+                turn_id = name[:-4] if name.endswith(".mp3") else name
+                entry = call_service.get_tts_entry(turn_id)
+                if entry is None:
+                    self._send_json(
+                        {"ok": False, "error": "not found"}, 404
+                    )
+                    return
+                text, raw = entry
+                chunks = None
+                first = b""
+                try:
+                    chunks = call_service.iter_tts_chunks(text, raw)
+                    first = next(chunks)
+                except StopIteration:
+                    first = b""
+                except Exception as error:
+                    log.info(
+                        "[CALL] Поток озвучки не создан: %s: %s",
+                        type(error).__name__,
+                        error,
+                    )
+                    self._send_json(
+                        {"ok": False, "error": "tts unavailable"}, 502
+                    )
+                    return
+                if not first:
+                    if chunks is not None:
+                        try:
+                            chunks.close()
+                        except Exception:
+                            pass
+                    self._send_json(
+                        {"ok": False, "error": "empty tts"}, 502
+                    )
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/mpeg")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.send_header("Accept-Ranges", "none")
+                self.end_headers()
+                self.close_connection = True
+                try:
+                    self.wfile.write(
+                        f"{len(first):X}\r\n".encode("ascii")
+                        + first
+                        + b"\r\n"
+                    )
+                    self.wfile.flush()
+                    for chunk in chunks:
+                        if not chunk:
+                            continue
+                        self.wfile.write(
+                            f"{len(chunk):X}\r\n".encode("ascii")
+                            + chunk
+                            + b"\r\n"
+                        )
+                        self.wfile.flush()
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                except Exception as error:
+                    log.info(
+                        "[CALL] Обрыв потока озвучки: %s: %s",
+                        type(error).__name__,
+                        error,
+                    )
+                finally:
+                    if chunks is not None:
+                        try:
+                            chunks.close()
+                        except Exception:
+                            pass
+                return
+            if path.startswith("/call/audio/"):
+                from app import call_service
+
+                name = path.rsplit("/", 1)[-1]
+                call_id = name[:-4] if name.endswith(".mp3") else name
+                audio = call_service.audio_path(call_id)
+                if audio is None:
+                    self._send_json({"ok": False, "error": "not found"}, 404)
+                    return
+                try:
+                    body = audio.read_bytes()
+                except OSError:
+                    self._send_json({"ok": False, "error": "not found"}, 404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/mpeg")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except OSError:
+                    pass
+                return
             path = self._safe_static_path(path)
             if path is None:
                 self._send_json({"ok": False, "error": "not found"}, 404)
@@ -941,6 +1068,107 @@ def make_handler(bridge, token, allowed_methods=None):
             if not self._authorized():
                 self._reject()
                 return
+            if parsed.path == "/call/outgoing":
+                body = self._read_body(64 * 1024)
+                if body:
+                    try:
+                        json.loads(body.decode("utf-8"))
+                    except Exception:
+                        # Тело необязательно: важно лишь создать звонок.
+                        pass
+                from app import call_service
+
+                call = call_service.start_outgoing_call(by="android")
+                if not call:
+                    self._send_json(
+                        {
+                            "ok": False,
+                            "error": (
+                                "Звонки отключены или не удалось создать звонок."
+                            ),
+                        },
+                        409,
+                    )
+                    return
+                state = call_service.state_payload()
+                self._send_json(
+                    {
+                        "ok": True,
+                        "call": call,
+                        "revision": state.get("revision", 0),
+                    }
+                )
+                return
+            if parsed.path == "/call/turn":
+                query = parse_qs(parsed.query)
+                call_id = str((query.get("call_id") or [""])[0]).strip()
+                ctype = (self.headers.get("Content-Type") or "").lower()
+                if "application/json" in ctype:
+                    body = self._read_body(MAX_BODY)
+                    if body is None:
+                        self._send_json(
+                            {"ok": False, "error": "bad request"}, 400
+                        )
+                        return
+                    try:
+                        data = json.loads(body.decode("utf-8"))
+                    except Exception:
+                        self._send_json(
+                            {"ok": False, "error": "bad json"}, 400
+                        )
+                        return
+                    if not isinstance(data, dict):
+                        self._send_json(
+                            {"ok": False, "error": "bad request"}, 400
+                        )
+                        return
+                    call_id = str(
+                        data.get("call_id")
+                        or data.get("id")
+                        or call_id
+                    ).strip()
+                    text = str(data.get("text") or "").strip()
+                else:
+                    body = self._read_body(MAX_AUDIO_BODY)
+                    if body is None:
+                        self._send_json(
+                            {"ok": False, "error": "bad request"}, 400
+                        )
+                        return
+                    text, error = self._transcribe_audio(body)
+                    if error:
+                        status = (
+                            503 if "STT недоступен" in str(error) else 400
+                        )
+                        self._send_json(
+                            {"ok": False, "error": error}, status
+                        )
+                        return
+                    text = str(text or "").strip()
+                from app import call_service
+
+                try:
+                    result = call_service.process_voice_turn(
+                        call_id,
+                        text,
+                    )
+                except call_service.CallInactiveError as error:
+                    self._send_json(
+                        {"ok": False, "error": str(error)}, 409
+                    )
+                    return
+                except Exception as error:
+                    log.info(
+                        "[CALL] Ошибка реплики в звонке: %s: %s",
+                        type(error).__name__,
+                        error,
+                    )
+                    self._send_json(
+                        {"ok": False, "error": str(error)}, 500
+                    )
+                    return
+                self._send_json(result)
+                return
             if parsed.path == "/camera/frame":
                 body = self._read_body(MAX_FRAME_BODY)
                 if body is None:
@@ -1001,6 +1229,45 @@ def make_handler(bridge, token, allowed_methods=None):
                     self._send_json({"ok": False, "error": error}, 400)
                     return
                 self._send_json({"ok": True, "text": text})
+                return
+            if parsed.path == "/call/ack":
+                body = self._read_body(64 * 1024)
+                if body is None:
+                    self._send_json({"ok": False, "error": "bad request"}, 400)
+                    return
+                try:
+                    data = json.loads(body.decode("utf-8"))
+                except Exception:
+                    self._send_json({"ok": False, "error": "bad json"}, 400)
+                    return
+                if not isinstance(data, dict):
+                    self._send_json({"ok": False, "error": "bad request"}, 400)
+                    return
+                from app import call_service
+
+                call_id = str(data.get("call_id") or data.get("id") or "")
+                action = str(data.get("action") or "")
+                try:
+                    call = call_service.ack_call(
+                        call_id,
+                        action,
+                        by="android",
+                    )
+                except ValueError as error:
+                    self._send_json(
+                        {"ok": False, "error": str(error)},
+                        400,
+                    )
+                    return
+                self._send_json(
+                    {
+                        "ok": True,
+                        "call": call,
+                        "revision": call_service.state_payload().get(
+                            "revision", 0
+                        ),
+                    }
+                )
                 return
             if parsed.path != "/rpc":
                 self._send_json({"ok": False, "error": "not found"}, 404)

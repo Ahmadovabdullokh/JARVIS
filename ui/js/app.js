@@ -74,6 +74,9 @@
     agent: [],
     toolFeed: [],
     settings: {},
+    callSettings: null,
+    characterId: "",
+    timeGreeting: "",
     mode: "tasks",
     preview: false,
     mic: 0,
@@ -206,6 +209,7 @@
     settingsSave: byId("settings-save"),
     setAutonomy: byId("set-autonomy"),
     setChatMode: byId("set-chat-mode"),
+    setCharacter: byId("set-character"),
     setConfirm: byId("set-confirm"),
     setDryRun: byId("set-dry-run"),
     setTaint: byId("set-taint"),
@@ -224,6 +228,15 @@
     setMaxSpeech: byId("set-max-speech"),
     setSilence: byId("set-silence"),
     setSpeakText: byId("set-speak-text"),
+    setCallsEnabled: byId("set-calls-enabled"),
+    setCallsTaskDone: byId("set-calls-task-done"),
+    setCallsTaskFailed: byId("set-calls-task-failed"),
+    setCallsSchedule: byId("set-calls-schedule"),
+    setCallsDesktop: byId("set-calls-desktop"),
+    setCallsAndroid: byId("set-calls-android"),
+    setCallsResult: byId("set-calls-result"),
+    setCallsVibrate: byId("set-calls-vibrate"),
+    testCall: byId("test-call"),
     openConfig: byId("open-config"),
     openAudit: byId("open-audit"),
     runDoctor: byId("run-doctor"),
@@ -360,6 +373,45 @@
     return 150;
   }
 
+  function applyCharacter(character) {
+    if (!character || !character.id) return;
+    if (window.JarvisTheme) {
+      window.JarvisTheme.apply(character);
+    }
+    if (state.settings) {
+      state.settings.character = character.id;
+    }
+    if (els.setCharacter) {
+      const options = Array.from(els.setCharacter.options || []);
+      const known = options.some(function (option) {
+        return option.value === character.id;
+      });
+      if (known) {
+        els.setCharacter.value = character.id;
+      } else if (options.length) {
+        const option = document.createElement("option");
+        option.value = character.id;
+        option.textContent = character.name +
+          (character.title ? " — " + character.title : "");
+        els.setCharacter.appendChild(option);
+        els.setCharacter.value = character.id;
+      }
+    }
+    if (els.chatEmpty) {
+      const title = els.chatEmpty.querySelector("b");
+      if (title) {
+        title.textContent = state.timeGreeting
+          ? state.timeGreeting + ", " + (character.address || "сэр") + "."
+          : "Все системы в норме, " + (character.address || "сэр") + ".";
+      }
+    }
+    const changed = state.characterId !== character.id;
+    state.characterId = character.id;
+    if (changed && state.messages.length) {
+      renderMessages();
+    }
+  }
+
   function applyBootstrap(data) {
     state.telemetry = data.telemetry || { available: false };
     state.tasks = Array.isArray(data.tasks) ? data.tasks : [];
@@ -367,6 +419,10 @@
     state.settings = data.settings && typeof data.settings === "object"
       ? data.settings
       : {};
+    if (data.call_settings && typeof data.call_settings === "object") {
+      state.callSettings = data.call_settings;
+    }
+    state.timeGreeting = data.greeting || "";
     state.mode = data.chat_mode || state.settings.chat_mode || "tasks";
     state.preview = Boolean(data.transcript_preview);
     state.mic = Number(data.mic) || 0;
@@ -374,6 +430,9 @@
     state.camera = data.camera || null;
     state.gesture = data.gesture || null;
     state.performance = data.performance || state.performance || null;
+    if (data.character) {
+      applyCharacter(data.character);
+    }
     applyProfileDefaults();
     setStatus(data.status || state.status);
     renderMode();
@@ -390,8 +449,15 @@
     renderCamera();
     updateMic(state.mic);
     if (data.greeting && state.messages.length === 0) {
+      const address =
+        (data.character && data.character.address) ||
+        (window.JarvisTheme && window.JarvisTheme.address()) ||
+        "сэр";
       els.chatEmpty.querySelector("b").textContent =
-        data.greeting + ", сэр.";
+        data.greeting + ", " + address + ".";
+    }
+    if (window.JarvisCall && "call" in data) {
+      window.JarvisCall.sync(data.call);
     }
   }
 
@@ -447,6 +513,9 @@
       }
       applyCameraChrome();
       syncCameraStream();
+    }
+    if ("call" in snapshot && window.JarvisCall) {
+      window.JarvisCall.sync(snapshot.call);
     }
   }
 
@@ -643,6 +712,15 @@
           type: "answer",
           text: String((payload && payload.text) || ""),
         });
+        break;
+      case "call_incoming":
+        if (window.JarvisCall) window.JarvisCall.incoming(payload);
+        break;
+      case "call_answered":
+        if (window.JarvisCall) window.JarvisCall.answered(payload);
+        break;
+      case "call_ended":
+        if (window.JarvisCall) window.JarvisCall.ended(payload);
         break;
       default:
         appendJournal("system", type + ": " + stringify(payload));
@@ -1013,12 +1091,14 @@
     row.className = "message " + message.role;
     const meta = document.createElement("div");
     meta.className = "message-meta";
+    const assistantName =
+      (window.JarvisTheme && window.JarvisTheme.name()) || "JARVIS";
     const role = {
       user: "ВЫ",
-      assistant: "JARVIS",
+      assistant: assistantName,
       error: "ОШИБКА",
       system: "СИСТЕМА",
-    }[message.role] || "JARVIS";
+    }[message.role] || assistantName;
     meta.innerHTML =
       "<b>" +
       escapeHtml(role) +
@@ -1474,10 +1554,31 @@
       });
   }
 
+  async function renderCharacterOptions() {
+    if (els.setCharacter.options.length) {
+      els.setCharacter.value = (state.settings || {}).character || "jarvis";
+      return;
+    }
+    try {
+      const data = await Api.rpc("get_characters");
+      els.setCharacter.innerHTML = "";
+      data.items.forEach(function (item) {
+        const option = document.createElement("option");
+        option.value = item.id;
+        option.textContent = item.name + " — " + item.title;
+        els.setCharacter.appendChild(option);
+      });
+      els.setCharacter.value = (state.settings || {}).character || data.active;
+    } catch (error) {
+      els.setCharacter.innerHTML = "";
+    }
+  }
+
   function renderSettings() {
     const settings = state.settings || {};
     els.setAutonomy.value = settings.autonomy || "balanced";
     els.setChatMode.value = settings.chat_mode || state.mode || "tasks";
+    renderCharacterOptions();
     els.setConfirm.checked = Boolean(settings.confirm_destructive);
     els.setDryRun.checked = Boolean(settings.dry_run);
     els.setTaint.checked = settings.taint_tracking !== false;
@@ -1493,6 +1594,65 @@
     setNumber(els.setSilence, settings.silence_duration, 0.7);
     els.setSpeakText.checked = settings.speak_text !== false;
     els.previewToggle.checked = Boolean(settings.transcript_preview);
+    renderCallSettings();
+  }
+
+  function renderCallSettings() {
+    if (!els.setCallsEnabled) return;
+    const calls = state.callSettings;
+    if (!calls || typeof calls !== "object") {
+      loadCallSettings();
+      return;
+    }
+    els.setCallsEnabled.checked = calls.enabled !== false;
+    els.setCallsTaskDone.checked = calls.on_task_done !== false;
+    els.setCallsTaskFailed.checked = calls.on_task_failed !== false;
+    els.setCallsSchedule.checked = calls.on_schedule_done !== false;
+    els.setCallsDesktop.checked = calls.desktop_ring !== false;
+    els.setCallsAndroid.checked = calls.android_ring !== false;
+    els.setCallsResult.checked = calls.include_result !== false;
+    els.setCallsVibrate.checked = calls.vibrate !== false;
+  }
+
+  async function loadCallSettings() {
+    try {
+      const data = await Api.rpc("get_call_settings");
+      if (data && data.settings && typeof data.settings === "object") {
+        state.callSettings = data.settings;
+      }
+      renderCallSettings();
+    } catch (error) {
+      /* настройки звонков недоступны — оставляем значения по умолчанию */
+    }
+  }
+
+  function callSettingsPayload() {
+    return {
+      enabled: els.setCallsEnabled.checked,
+      on_task_done: els.setCallsTaskDone.checked,
+      on_task_failed: els.setCallsTaskFailed.checked,
+      on_schedule_done: els.setCallsSchedule.checked,
+      desktop_ring: els.setCallsDesktop.checked,
+      android_ring: els.setCallsAndroid.checked,
+      include_result: els.setCallsResult.checked,
+      vibrate: els.setCallsVibrate.checked,
+    };
+  }
+
+  async function testCallNow() {
+    if (els.testCall) els.testCall.disabled = true;
+    try {
+      const result = await Api.rpc("test_call", {
+        message: "Тестовый звонок от JARVIS. Связь работает.",
+      });
+      if (result && result.ok) {
+        toast("Тестовый звонок отправлен.", "success");
+      }
+    } catch (error) {
+      toast(error.message || "Не удалось создать звонок.", "error");
+    } finally {
+      if (els.testCall) els.testCall.disabled = false;
+    }
   }
 
   function setNumber(input, value, fallback) {
@@ -2799,6 +2959,21 @@
     els.settingsSave.textContent = "Сохранение…";
     try {
       const result = await Api.rpc("save_settings", payload);
+      const character = els.setCharacter.value;
+      if (character && character !== (state.settings || {}).character) {
+        const changed = await Api.rpc("set_character", { character: character });
+        payload.character = changed.active;
+        if (changed.character) applyCharacter(changed.character);
+        toast(changed.message, "success");
+      }
+      if (els.setCallsEnabled) {
+        const savedCalls = await Api.rpc("save_call_settings", {
+          settings: callSettingsPayload(),
+        });
+        if (savedCalls && savedCalls.settings) {
+          state.callSettings = savedCalls.settings;
+        }
+      }
       state.settings = Object.assign({}, state.settings, payload);
       state.mode = payload.chat_mode;
       state.preview = payload.transcript_preview;
@@ -3227,6 +3402,9 @@
     els.journalDoctor.addEventListener("click", runDoctor);
     els.journalClear.addEventListener("click", clearJournal);
     els.settingsSave.addEventListener("click", saveSettings);
+    if (els.testCall) {
+      els.testCall.addEventListener("click", testCallNow);
+    }
     if (els.schedulerRefresh) {
       els.schedulerRefresh.addEventListener("click", loadScheduler);
     }

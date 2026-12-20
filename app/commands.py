@@ -1,5 +1,32 @@
+import contextlib
+import contextvars
 import datetime
 import re
+
+from app import characters, persona
+
+# Активный персонаж для локальных команд. main.process_command выставляет
+# его через persona_context, чтобы «кто ты», «привет» и работа с памятью
+# отвечали в характере выбранного персонажа, а не всегда голосом JARVIS.
+_ACTIVE_PERSONA = contextvars.ContextVar("jarvis_command_persona", default=None)
+
+
+@contextlib.contextmanager
+def persona_context(config):
+    token = _ACTIVE_PERSONA.set(config)
+    try:
+        yield
+    finally:
+        _ACTIVE_PERSONA.reset(token)
+
+
+def _current_persona():
+    raw = _ACTIVE_PERSONA.get()
+    if raw is None:
+        raw = {"persona": {}}
+    resolved = persona.normalize_config(raw)
+    character = characters.get_character(resolved["character"])
+    return resolved, character
 
 
 def normalize_command(text: str) -> str:
@@ -42,7 +69,23 @@ def handle_command(text: str, memory=None):
     if not text:
         return None
 
-    address = "сэр"
+    resolved, character = _current_persona()
+    address = resolved["address"]
+    replies = character.get("local_replies") or {}
+
+    def reply(key, **values):
+        template = str(replies.get(key) or "").strip()
+        if not template:
+            return ""
+        data = {
+            "address": address,
+            "char": resolved["name"],
+        }
+        data.update(values)
+        try:
+            return template.format(**data)
+        except Exception:
+            return template
 
     exit_commands = {
         "выход",
@@ -88,45 +131,34 @@ def handle_command(text: str, memory=None):
         "доброе утро",
         "добрый вечер",
     }:
-        return "Приветствую, сэр. Чем могу помочь?"
+        return reply("greeting")
 
     if text in {
         "как дела",
         "как ты",
         "как система",
     }:
-        return (
-            "Все системы функционируют штатно, сэр. "
-            "Благодарю за вопрос."
-        )
+        return reply("status")
 
     if text in {
         "кто ты",
         "что ты такое",
         "представься",
     }:
-        return (
-            "Я JARVIS — Just A Rather Very Intelligent System. "
-            "К вашим услугам, сэр."
-        )
+        return reply("identity")
 
     if text in {
         "что ты умеешь",
         "твои возможности",
         "список команд",
     }:
-        return (
-            "Я управляю окнами и приложениями, громкостью, "
-            "браузером и YouTube, ищу файлы, ставлю таймеры, "
-            "проверяю состояние системы и работаю с экраном. "
-            "Скажите, что требуется, сэр."
-        )
+        return reply("abilities")
 
     if text in {
         "спасибо",
         "благодарю",
     }:
-        return "Всегда к вашим услугам, сэр."
+        return reply("thanks")
 
     remember_match = re.match(
         r"^(?:запомни(?:,?\s+что)?|запиши)\s+(.+)$",
@@ -137,12 +169,12 @@ def handle_command(text: str, memory=None):
     if remember_match:
         fact = remember_match.group(1).strip()
         if memory is None:
-            return "Модуль памяти недоступен, сэр."
+            return reply("memory_unavailable")
 
         if memory.remember(fact):
-            return f"Запомнил, сэр: {fact}."
+            return reply("remembered", fact=fact)
 
-        return "Это уже есть в моей памяти, сэр."
+        return reply("already_known")
 
     name_match = re.match(
         r"^(?:меня зовут|моё имя|мое имя)\s+(.+)$",
@@ -154,7 +186,7 @@ def handle_command(text: str, memory=None):
         name = name_match.group(1).strip()
         if memory is not None:
             memory.set_profile("Имя пользователя", name)
-        return f"Приятно познакомиться, {name}."
+        return reply("nice_to_meet", user=name)
 
     if text in {
         "что ты помнишь",
@@ -162,10 +194,10 @@ def handle_command(text: str, memory=None):
         "мои данные",
     }:
         if memory is None:
-            return "Модуль памяти недоступен, сэр."
+            return reply("memory_unavailable")
 
         summary = memory.summary()
-        return summary or "Пока я ничего о вас не запомнил, сэр."
+        return summary or reply("remember_empty")
 
     if text in {
         "забудь всё",
@@ -173,10 +205,10 @@ def handle_command(text: str, memory=None):
         "очисти память",
     }:
         if memory is None:
-            return "Модуль памяти недоступен, сэр."
+            return reply("memory_unavailable")
 
         memory.forget_all()
-        return "Память очищена, сэр."
+        return reply("memory_cleared")
 
     forget_match = re.match(
         r"^(?:удали из памяти|забудь про|забудь)\s+(.+)$",
@@ -187,11 +219,11 @@ def handle_command(text: str, memory=None):
     if forget_match:
         query = forget_match.group(1).strip()
         if memory is None:
-            return "Модуль памяти недоступен, сэр."
+            return reply("memory_unavailable")
 
         removed = memory.forget(query)
         if removed:
-            return f"Забыл, сэр: {removed[0]}."
-        return "Подходящих фактов в памяти не нашёл, сэр."
+            return reply("forgot", fact=removed[0])
+        return reply("not_found")
 
     return None

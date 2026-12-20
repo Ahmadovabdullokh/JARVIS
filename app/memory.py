@@ -1,6 +1,7 @@
 import json
 import re
 import threading
+import time
 from pathlib import Path
 
 from app.paths import DATA_DIR
@@ -166,6 +167,95 @@ class Memory:
                 self._data["facts"] = kept
                 self._save()
             return removed
+
+    def purge(self, query=None, profile_keys=None, indexes=None,
+              keep_last=None, dry_run=True, backup=True):
+        """Безопасная очистка памяти с предпросмотром.
+
+        query        — удалить факты, совпадающие с запросом (как forget);
+        profile_keys — удалить перечисленные ключи профиля;
+        indexes      — удалить факты по номерам (нумерация с 1);
+        keep_last    — оставить только N последних фактов;
+        dry_run      — True: ничего не менять, только показать план;
+        backup       — перед записью сохранить копию memory.json.
+
+        Возвращает словарь с планом/результатом.
+        """
+
+        plan = {
+            "dry_run": bool(dry_run),
+            "facts": [],
+            "profile": [],
+            "backup": None,
+            "changed": False,
+        }
+
+        with self._lock:
+            facts = list(self._data["facts"])
+            profile = dict(self._data["profile"])
+
+            remove_facts = set()
+
+            terms = _terms(query) if query else []
+            if terms:
+                for fact in facts:
+                    if _score(terms, fact) >= 2 * len(terms) or all(
+                        term in str(fact).lower() for term in terms[:3]
+                    ):
+                        remove_facts.add(fact)
+
+            for raw in indexes or []:
+                try:
+                    position = int(raw)
+                except (TypeError, ValueError):
+                    continue
+                if 1 <= position <= len(facts):
+                    remove_facts.add(facts[position - 1])
+
+            if keep_last is not None:
+                try:
+                    keep = max(0, int(keep_last))
+                except (TypeError, ValueError):
+                    keep = 0
+                if keep < len(facts):
+                    remove_facts.update(facts[: len(facts) - keep])
+
+            remove_profile = [
+                key for key in (profile_keys or []) if key in profile
+            ]
+
+            plan["facts"] = [f for f in facts if f in remove_facts]
+            plan["profile"] = remove_profile
+
+            if not plan["facts"] and not plan["profile"]:
+                return plan
+
+            plan["changed"] = True
+            if dry_run:
+                return plan
+
+            if backup and self.path.exists():
+                stamp = time.strftime("%Y%m%d-%H%M%S")
+                target = self.path.with_name(
+                    f"{self.path.stem}.backup-{stamp}{self.path.suffix}"
+                )
+                try:
+                    target.write_text(
+                        self.path.read_text(encoding="utf-8"),
+                        encoding="utf-8",
+                    )
+                    plan["backup"] = str(target)
+                except OSError:
+                    plan["backup"] = None
+
+            self._data["facts"] = [
+                fact for fact in facts if fact not in remove_facts
+            ]
+            for key in remove_profile:
+                self._data["profile"].pop(key, None)
+            self._save()
+
+        return plan
 
     def set_profile(self, key, value):
         key = str(key or "").strip()

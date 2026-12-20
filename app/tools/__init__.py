@@ -15,6 +15,7 @@ MODULES = [
     "browser",
     "office",
     "communication",
+    "call_tools",
     "dev",
     "coding",
     "security",

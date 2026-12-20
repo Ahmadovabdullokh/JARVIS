@@ -34,6 +34,7 @@
     lastResult: null,
     chat: [],
     settings: {},
+    character: null,
     engines: {},
     polling: false,
     timer: null,
@@ -58,8 +59,20 @@
     translate_screen: "Перевожу экран",
     translate_page: "Перевожу страницу",
     ask_page: "Ищу ответ на странице",
-    chat: "JARVIS выполняет задачу",
   };
+
+  function assistantName() {
+    return (window.JarvisTheme && window.JarvisTheme.name()) || "JARVIS";
+  }
+
+  function applyCharacter(character) {
+    if (!character || !character.id) return;
+    if (state.character && state.character.id === character.id) return;
+    state.character = character;
+    if (window.JarvisTheme) {
+      window.JarvisTheme.apply(character);
+    }
+  }
 
   function byId(id) {
     return document.getElementById(id);
@@ -139,6 +152,7 @@
   }
 
   function actionLabel(action) {
+    if (action === "chat") return assistantName() + " выполняет задачу";
     return ACTION_LABELS[action] || "Работаю";
   }
 
@@ -200,7 +214,7 @@
 
   function chatMessageHtml(message) {
     const role = message.role === "user" ? "user" : "assistant";
-    const name = role === "user" ? "Вы" : "JARVIS";
+    const name = role === "user" ? "Вы" : assistantName();
     const body =
       role === "user"
         ? escape(message.text).replace(/\n/g, "<br>")
@@ -222,7 +236,7 @@
   function renderChat() {
     let html = state.chat.map(chatMessageHtml).join("");
     if (state.busy && state.lastAction === "chat") {
-      html += pendingHtml("JARVIS выполняет задачу…");
+      html += pendingHtml(assistantName() + " выполняет задачу…");
     }
     if (state.chat.length) {
       html += actionsHtml();
@@ -295,7 +309,7 @@
 
   async function runAction(action, extraOptions) {
     if (state.busy) {
-      toast("JARVIS ещё занят. Дождитесь ответа или нажмите «Стоп».");
+      toast(assistantName() + " ещё занят. Дождитесь ответа или нажмите «Стоп».");
       return;
     }
     const options = Object.assign(
@@ -309,7 +323,7 @@
     if (action === "chat") {
       state.chat.push({ role: "user", text: String(options.text || "") });
       renderChat();
-      setBusy(true, "JARVIS выполняет задачу…");
+      setBusy(true, assistantName() + " выполняет задачу…");
     } else {
       els.result.innerHTML = pendingHtml(actionLabel(action));
       setBusy(true, actionLabel(action));
@@ -378,6 +392,9 @@
     state.polling = true;
     try {
       const data = await rpc("mini_events");
+      if (data && data.character) {
+        applyCharacter(data.character);
+      }
       const events = (data && data.events) || [];
       events.forEach(handleEvent);
     } catch (error) {
@@ -405,6 +422,9 @@
   function applyBootstrap(data) {
     state.settings = (data && data.settings) || {};
     state.engines = (data && data.engines) || {};
+    if (data && data.character) {
+      applyCharacter(data.character);
+    }
     const perf = data && data.performance;
     if (perf && (perf.low || perf.ui_lite || perf.tier === "low")) {
       document.body.classList.add("perf-lite");

@@ -5,6 +5,7 @@ import time
 import uuid
 import weakref
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 from app.paths import DATA_DIR
@@ -42,6 +43,8 @@ class TaskManager:
             thread_name_prefix="JARVIS-Task",
         )
         self._futures = {}
+        self._local = threading.local()
+        self._active_task_id = None
         self._save_delay = max(0.0, float(save_delay or 0.0))
         self._dirty = False
         self._last_write = 0.0
@@ -215,6 +218,27 @@ class TaskManager:
     def start(self, task_id):
         return self.update(task_id, status="running")
 
+    def current_task_id(self):
+        """ID задачи, в контексте которой сейчас выполняется инструмент."""
+
+        local = getattr(self._local, "task_id", None)
+        if local:
+            return local
+        return self._active_task_id
+
+    @contextmanager
+    def using_task(self, task_id):
+        value = str(task_id) if task_id else None
+        previous_local = getattr(self._local, "task_id", None)
+        previous_active = self._active_task_id
+        self._local.task_id = value
+        self._active_task_id = value
+        try:
+            yield
+        finally:
+            self._local.task_id = previous_local
+            self._active_task_id = previous_active
+
     def _notify_if_background(self, task, status, detail=""):
         if task and task.get("kind") == "background":
             try:
@@ -226,6 +250,35 @@ class TaskManager:
             except Exception:
                 pass
 
+    def _maybe_call_on_finish(self, task, status, detail=""):
+        """Один раз создаёт звонок-уведомление, если он запрошен/включён."""
+
+        if not task or status not in {"done", "failed"}:
+            return
+        task_id = task.get("id")
+        meta = task.get("meta")
+        meta = dict(meta) if isinstance(meta, dict) else {}
+        if meta.get("call_handled"):
+            return
+        try:
+            from app import call_service
+
+            if not call_service.get_call_service().should_call_for_task(
+                task, status
+            ):
+                return
+        except Exception:
+            return
+        meta["call_handled"] = True
+        try:
+            self.update(task_id, meta=meta)
+        except Exception:
+            pass
+        try:
+            call_service.notify_task(task, status, detail)
+        except Exception:
+            pass
+
     def complete(self, task_id, result=""):
         task = self.update(
             task_id,
@@ -234,6 +287,7 @@ class TaskManager:
         )
         self.flush()
         self._notify_if_background(task, "done", result)
+        self._maybe_call_on_finish(task, "done", result)
         return task
 
     def fail(self, task_id, error=""):
@@ -244,6 +298,7 @@ class TaskManager:
         )
         self.flush()
         self._notify_if_background(task, "failed", error)
+        self._maybe_call_on_finish(task, "failed", error)
         return task
 
     def cancel(self, task_id):

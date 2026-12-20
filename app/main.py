@@ -7,8 +7,8 @@ import traceback
 
 from dotenv import load_dotenv
 
+from app import call_service, characters, commands, performance, persona
 from app import config as config_module
-from app import performance, persona
 from app.commands import handle_command
 from app.config import (
     code_backend_uses_copilot,
@@ -632,6 +632,8 @@ def initialize():
         stream_sentences=bool(
             tts_config.get("stream_sentences", True)
         ),
+        gender=tts_config.get("gender", "male"),
+        fallback_voices=tts_config.get("fallback_voices"),
     )
 
     # Управление компьютером
@@ -712,6 +714,15 @@ def initialize():
     def announce(message: str) -> None:
         _COMMAND_QUEUE.put(("announce", message))
 
+    def scheduler_notify(message: str) -> None:
+        announce(message)
+        try:
+            call_service.notify_schedule(message)
+        except Exception as error:
+            log.info(
+                f"[CALL] Планировщик: {type(error).__name__}: {error}"
+            )
+
     pc_agent.set_announcer(announce)
 
     def emergency_stop():
@@ -725,7 +736,7 @@ def initialize():
 
     scheduler = get_scheduler().start(
         pc_agent.registry,
-        notify=announce,
+        notify=scheduler_notify,
     )
     log.info(
         "[JARVIS] Планировщик: %s заданий.",
@@ -890,12 +901,36 @@ def process_command(
             speak(tts, message)
 
     # --------------------------------------------------------
+    # 0. Явные команды звонка («позвони мне», «через N минут»)
+    # Обрабатываются напрямую в любом режиме, включая code, где
+    # у LLM нет инструментов звонка.
+    # --------------------------------------------------------
+
+    try:
+        handled_call, call_reply = call_service.handle_direct_call(
+            text,
+            address=address,
+        )
+    except Exception as error:
+        handled_call, call_reply = False, ""
+        log.info(
+            f"[CALL] Ошибка прямой команды: "
+            f"{type(error).__name__}: {error}"
+        )
+    if handled_call:
+        log.info(f"[CALL] {call_reply}")
+        finish_trace(call_reply, "call")
+        respond(call_reply)
+        return True
+
+    # --------------------------------------------------------
     # 1. Простые локальные команды (не в режимах chat/code)
     # --------------------------------------------------------
 
     if mode != "chat":
         try:
-            result = handle_command(text, memory=memory)
+            with commands.persona_context(persona_config):
+                result = handle_command(text, memory=memory)
 
             if result == "__EXIT__":
                 line = persona.exit_line(persona_config)
@@ -1003,10 +1038,16 @@ def process_command(
     set_status("thinking")
 
     pc_agent.current_trace = trace
+    task_meta = {"source": source}
+    try:
+        if call_service.wants_call_on_finish(text):
+            task_meta["call_on_finish"] = True
+    except Exception:
+        pass
     task_id = pc_agent.tasks.create(
         f"Запрос: {text}",
         kind="command",
-        meta={"source": source},
+        meta=task_meta,
     )
     pc_agent.tasks.start(task_id)
     answer = ""
@@ -1272,6 +1313,20 @@ def run_assistant(
     }
 
     _TTS = tts
+
+    def apply_character(new_config):
+        persona_config.update(persona.normalize_config(new_config))
+        character_tts = get_tts_config(new_config)
+        tts.configure(
+            voice=character_tts["voice"],
+            voices=character_tts["voices"],
+            pitch=character_tts["pitch"],
+            rate=character_tts["rate"],
+            gender=character_tts["gender"],
+            fallback_voices=character_tts["fallback_voices"],
+        )
+
+    characters.subscribe(apply_character)
     log.info("[JARVIS] Ассистент запущен.")
 
     startup = persona.startup_line(persona_config)

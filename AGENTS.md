@@ -59,9 +59,11 @@
 - `mini_*` входят в `LOCAL_ONLY_METHODS`; remote-сервер дополнительно
   отклоняет любой метод с префиксом `mini_` (403). Скриншоты не
   сохраняются, в логах только длины/движки/время.
-- Сборка: `packaging/jarvis.iss` → `MyAppVersion "1.1.0"`,
+- Сборка: `packaging/jarvis.iss` → `MyAppVersion "2.0.0"`,
   `scripts\build.ps1 -Installer`; `ui/` уже целиком в `jarvis.spec`.
   Smoke: `python launcher_web.py --smoke` закрывает оба окна.
+  Android debug APK: `gradle.bat -p android assembleDebug` →
+  `android\app\build\outputs\apk\debug\app-debug.apk`.
 
 ## Патч site-packages (ВАЖНО)
 
@@ -226,6 +228,110 @@ WinForms, из-за чего импорт модуля падал. Патч об
 - Push: `app/notifier.py` → Telegram (`notifications.telegram`); chat_id
   определяется сам через getUpdates после `/start`. Проверка:
   `python -m app.notifier --enable --test`.
+
+## Персонажи
+
+- Каталог — `app/characters.py` (`CHARACTERS`): `jarvis` (по умолчанию,
+  мужской голос), `sakura` (аниме-помощница), `kira` (тсундере).
+  У каждого: имя, обращение, текст характера (`prompt` с `{name}`/`{address}`),
+  голос, `voices`, `fallback_voices`, `pitch`, `rate`, `gender`.
+- Промпт: `persona.build_system_prompt` = блок характера + общие
+  `SYSTEM_PROMPT_TEMPLATE`-правила. Правила безопасности от персонажа не зависят.
+- Смена: RPC `set_character` (LOCAL_ONLY, как `save_settings`) пишет
+  `persona.character/name/address` и `tts.*` в config и вызывает
+  `characters.notify`; `main.run_assistant` подписан и обновляет
+  `persona_config` и `TTS.configure` без перезапуска.
+- У каждого персонажа в `characters.py` есть `traits`, `self_intro`,
+  `call_greeting`/`call_farewell`, шаблоны `lines` (старт, wake, выход,
+  звонок) и `local_replies` для локальных команд. `persona.normalize_config`
+  принимает и полный config.json, и уже нормализованный плоский
+  `persona_config` (раньше плоский словарь терял character/name и все
+  представлялись JARVIS); в системном промпте закреплено «Твоё имя — {name}»,
+  а `commands.persona_context` передаёт персонажа в локальные ответы.
+- `persona.build_call_system_prompt` добавляет к характеру правила живого
+  телефонного разговора (короткие устные реплики, обсуждение плана без
+  инструментов и markdown).
+- TTS: женский голос разрешён только явно (персонаж или `tts_voices`);
+  `FALLBACK_VOICES` — мужской JARVIS-набор, для женского пола используется
+  `FEMALE_FALLBACK_VOICES`. Офлайн-фолбэк выбирает голос по `tts.gender`
+  и не переходит на другой пол.
+- Интерфейс персонажа: `characters.public_item` отдаёт `ui`-брендинг
+  (`brand`, `mini_brand`, `chat_title`, `typing`, `footer`, ...);
+  `bootstrap`/`set_character`/`mini_bootstrap`/`mini_events` передают
+  его в UI. `ui/js/theme.js` (`JarvisTheme.apply`) выставляет
+  `body[data-character]`, тексты `[data-char-field]`, `theme-color`,
+  кэширует персонажа в localStorage на время загрузки. `ui/css/themes.css`
+  задаёт палитры и форму для `sakura`/`kira` (база JARVIS — `tokens.css`);
+  все цвета в CSS — через `--*-rgb`/токены, не хардкодить. `reactor.js`
+  читает `--reactor-*`/`--gold`/`--accent`/`--ice*` и обновляется по
+  событию `jarvis:character`. Мини-окно подхватывает смену из `mini_events`.
+
+## Звонки-уведомления (бесплатно, без телефонии)
+
+- `app/call_service.py` — singleton звонков: `create_call`, состояния
+  `ringing/answered/ended/declined/missed`, ревизия для long-poll, TTL
+  рингтона (`ring_timeout_seconds`), история, Edge TTS mp3 в
+  `data/calls/<id>.mp3` (голос активного персонажа; при сбое — Android TTS).
+  Конфиг — секция `calls` в `config.json` (`enabled`, `on_task_done`,
+  `on_task_failed`, `on_schedule_done`, `include_result`, `result_chars`,
+  `desktop_ring`, `android_ring`, `ringtone`, `vibrate`, `audio`).
+- Триггеры: `TaskManager` (`app/tasks.py`) при `complete`/`fail` один раз
+  вызывает `call_service.notify_task`, если у задачи `meta.call_on_finish`
+  (фраза «позвони, когда закончишь» в `main.process_command` или инструмент
+  `call_when_done`) либо задача `kind="background"` и включён авто-флаг.
+  `cancelled` не звонит. `main.scheduler_notify` зовёт `notify_schedule`.
+  Инструменты `app/tools/call_tools.py`: `call_me`, `call_when_done`,
+  `call_later`; контекст текущей задачи — `TaskManager.using_task`
+  (оборачивает вызов инструмента в `LLMClient._run_tool_call`).
+  Явные фразы «позвони/звони мне», «перезвони», «набери», «сделай звонок»,
+  «через N минут/часов» обрабатываются напрямую `call_service.handle_direct_call`
+  в `main.process_command` до LLM — работают в любом режиме (включая `code`,
+  где у агента нет инструментов звонка).
+- Remote API (`app/remote_server.py`, требуют авторизацию):
+  `GET /call/events?after=<rev>&wait=<sec>` — long-poll снимка звонка;
+  `POST /call/ack` `{call_id, action}` (`answered/declined/missed/ended`);
+  `GET /call/audio/<id>.mp3`. RPC настроек/ответа (`get_call_settings`,
+  `save_call_settings`, `test_call`, `call_answer`, `call_decline`,
+  `call_end`) — в `LOCAL_ONLY_METHODS`. `bootstrap`/`_snapshot` отдают
+  `call` и `call_settings`; события UI: `call_incoming`, `call_answered`,
+  `call_ended`.
+- Живой разговор (телефон ↔ JARVIS): после ответа звонок остаётся
+  `answered` (направление `to_phone` — с ПК на телефон, `to_pc` — с
+  телефона). `POST /call/outgoing` создаёт отвеченный звонок `to_pc`
+  (на ПК `desktop=false`, HUD его не показывает); `POST /call/turn`
+  принимает WAV/JSON-реплику, распознаёт через STT, ведёт отдельную
+  историю `VoiceCallSession` (`call_service.process_voice_turn`,
+  `LLMClient.ask_messages` + `persona.build_call_system_prompt`) и
+  возвращает `transcript`/`reply`/`stream_url`; `GET /call/tts/<turn>.mp3`
+  отдаёт Edge-озвучку голосом персонажа chunked-потоком (первый звук
+  через ~2–4 с, без ожидания полного файла; при сбое Android озвучивает
+  через системный TTS). Ответ LLM в звонке ограничен `max_tokens=300`,
+  системный промпт звонка короткий — без инструкций по инструментам.
+- Android (`versionCode 9`, `2.7`): `RemoteService` держит long-poll
+  `/call/events`; `CallController` — рингтон/вибрация, full-screen
+  уведомление, ack, палитра персонажа; в `MainActivity` кнопка 📞 и пункт
+  меню «Позвонить <персонаж>» запускают `JarvisApi.startOutgoingCall`,
+  бренд из bootstrap `character`; `IncomingCallActivity` — экран
+  входящего/исходящего звонка, ответ/отклонение, таймер, динамик,
+  Edge mp3 или системный `TextToSpeech`, а после ответа — живой цикл:
+  основной путь — системный `SpeechRecognizer` (`ru-RU`) → текст в
+  `JarvisApi.callTurnText` (JSON `/call/turn`, STT на ПК не нужен);
+  если распознаватель недоступен/ошибся 3 раза — fallback на
+  `AudioRecord` 16 кГц с VAD по громкости → WAV → `JarvisApi.callTurn`
+  (STT ПК); проигрывание ответа (`MediaPlayer` по `stream_url` с
+  Bearer-заголовком; при ошибке/таймауте — системный TTS) → снова
+  слушает; кнопка «Завершить» отправляет ack. `RemoteService` держит
+  PARTIAL_WAKE_LOCK для long-poll (на Transsion Hibernation всё равно
+  может замораживать процесс при выключенном экране — нужно разрешить
+  автозапуск/работу в фоне). Манифест: `VIBRATE`, `USE_FULL_SCREEN_INTENT`,
+  `WAKE_LOCK`, `MODIFY_AUDIO_SETTINGS`. На Android 14+ при запрете
+  полноэкранного intent — heads-up с кнопками; меню «Звонки: разрешения»
+  открывает настройку. На Android 15 выдать:
+  `adb shell cmd appops set com.jarvis.remote USE_FULL_SCREEN_INTENT allow`.
+- HUD/PWA: `ui/css/call.css`, `ui/js/call.js` (Web Audio рингтон, оверлей
+  входящего/разговора, ответ через RPC локально или `/call/ack` в remote
+  PWA), настройки «Звонки» в `ui/index.html` + `ui/js/app.js`.
+- Тесты: `tests/test_calls.py`.
 
 ## Голос и LLM
 

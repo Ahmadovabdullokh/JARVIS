@@ -8,8 +8,9 @@
     />
     <title>JARVIS MINI</title>
     <link rel="stylesheet" href="css/fonts.css?v=1.1.0" />
-    <link rel="stylesheet" href="css/tokens.css?v=1.1.0" />
-    <link rel="stylesheet" href="css/mini.css?v=1.1.0" />
+    <link rel="stylesheet" href="css/tokens.css?v=20261220a" />
+    <link rel="stylesheet" href="css/themes.css?v=20261220a" />
+    <link rel="stylesheet" href="css/mini.css?v=20261220a" />
   </head>
   <body data-mode="button">
     <div id="app" class="app mode-button">
@@ -32,7 +33,7 @@
         <header id="panel-header" class="panel-header">
           <div class="brand">
             <span class="brand-dot"></span>
-            <span class="brand-name">JARVIS MINI</span>
+            <span class="brand-name" data-char-field="mini_brand">JARVIS MINI</span>
             <span class="agent-badge" id="agent-badge" title="JARVIS может выполнять действия на ПК">
               агент
             </span>
@@ -76,7 +77,7 @@
 
         <main id="result" class="result" aria-live="polite">
           <div class="empty-state">
-            <div class="empty-title">JARVIS MINI</div>
+            <div class="empty-title" data-char-field="mini_brand">JARVIS MINI</div>
             <div class="empty-text">
               Объясню экран, прочитаю страницу целиком, сделаю краткое
               резюме или выполню задачу. <br />
@@ -107,8 +108,9 @@
 
     <div id="toasts"></div>
 
-    <script src="js/api.js?v=1.1.0"></script>
-    <script src="js/utils.js?v=1.1.0"></script>
-    <script src="js/mini.js?v=1.1.0"></script>
+    <script src="js/api.js?v=20261220a"></script>
+    <script src="js/utils.js?v=20261220a"></script>
+    <script src="js/theme.js?v=20261220a"></script>
+    <script src="js/mini.js?v=20261220a"></script>
   </body>
 </html>

@@ -15,8 +15,9 @@ log = get_logger(__name__)
 
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?…])\s+")
 
-# JARVIS должен оставаться мужским. Женские и заведомо мёртвые
-# голоса не попадают в цепочку даже как fallback.
+# Резервная цепочка для мужского персонажа (JARVIS). Для женских
+# персонажей цепочка берётся из app/characters.py, а здесь остаётся
+# только женский запасной вариант.
 # ru-RU-DmitryNeural стабильно отдаёт NoAudioReceived, поэтому
 # базовые голоса — мужские мультиязычные Edge-голоса.
 FALLBACK_VOICES = (
@@ -24,13 +25,17 @@ FALLBACK_VOICES = (
     "en-US-AndrewMultilingualNeural",
 )
 
+FEMALE_FALLBACK_VOICES = (
+    "en-US-AvaMultilingualNeural",
+    "en-US-EmmaMultilingualNeural",
+)
+
+# Голос включается только явно (персонажем или tts_voices), поэтому
+# здесь осталось лишь заведомо нерабочее.
 BLOCKED_VOICES = {
     "ru-RU-DmitryNeural",       # NoAudioReceived
-    "ru-RU-SvetlanaNeural",     # женский
-    "ru-RU-IrinaNeural",        # женский
-    "en-US-AriaNeural",         # женский
-    "en-US-JennyNeural",        # женский
-    "en-GB-SoniaNeural",        # женский
+    "ru-RU-SvetlanaNeural",     # NoAudioReceived
+    "ru-RU-DariyaNeural",       # NoAudioReceived
 }
 
 VOICE_FAILURE_TTL = 600
@@ -93,6 +98,10 @@ def split_sentences(text: str, max_chars: int = 400):
     return parts or [text]
 
 
+def _normalize_gender(gender) -> str:
+    return "female" if str(gender or "").strip().lower() == "female" else "male"
+
+
 def _voice_text(voice) -> str:
     return (
         f"{getattr(voice, 'id', '')} "
@@ -108,6 +117,15 @@ def _is_male_offline_voice(voice) -> bool:
     if str(getattr(voice, "gender", "") or "").strip().lower() == "male":
         return True
     return any(marker in text for marker in OFFLINE_MALE_MARKERS)
+
+
+def _is_offline_voice_of_gender(voice, gender: str) -> bool:
+    if gender != "female":
+        return _is_male_offline_voice(voice)
+    text = _voice_text(voice)
+    if str(getattr(voice, "gender", "") or "").strip().lower() == "female":
+        return True
+    return any(marker in text for marker in OFFLINE_FEMALE_MARKERS)
 
 
 def _is_russian_voice(voice) -> bool:
@@ -136,6 +154,8 @@ class TTS:
         offline_fallback: bool = True,
         output_device=None,
         stream_sentences: bool = True,
+        gender: str = "male",
+        fallback_voices=None,
     ):
         self.voice = voice
         self.pitch = pitch
@@ -144,31 +164,18 @@ class TTS:
         self.offline_fallback = bool(offline_fallback)
         self.output_device = output_device
         self.stream_sentences = bool(stream_sentences)
+        self.gender = _normalize_gender(gender)
 
         self.sample_rate = 24000
         self.channels = 1
 
-        ordered = []
-        for item in [voice, *(voices or [])]:
-            item = str(item).strip()
-            if not item or item in ordered:
-                continue
-            if item in BLOCKED_VOICES:
-                log.info(
-                    f"[TTS] Голос {item} отключён: "
-                    "женский или недоступный."
-                )
-                continue
-            ordered.append(item)
-        for item in FALLBACK_VOICES:
-            if item not in ordered:
-                ordered.append(item)
-        self.voices = ordered
+        self.voices = self._build_chain(voice, voices, fallback_voices)
 
         self.ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
 
         self._process = None
         self._process_lock = threading.Lock()
+        self._speak_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._voice_failures: dict[str, float] = {}
 
@@ -180,6 +187,60 @@ class TTS:
         log.info(f"[TTS] Скорость: {self.rate}")
         log.info(f"[TTS] Pitch: {self.pitch}{device_info}")
         log.info(f"[TTS] FFmpeg: {self.ffmpeg}")
+
+    def _build_chain(self, voice, voices=None, fallback_voices=None):
+        ordered = []
+        for item in [voice, *(voices or [])]:
+            item = str(item).strip()
+            if not item or item in ordered:
+                continue
+            if item in BLOCKED_VOICES:
+                log.info(f"[TTS] Голос {item} отключён: недоступен.")
+                continue
+            ordered.append(item)
+
+        if fallback_voices is None:
+            fallback_voices = (
+                FALLBACK_VOICES
+                if self.gender == "male"
+                else FEMALE_FALLBACK_VOICES
+            )
+        for item in fallback_voices:
+            item = str(item).strip()
+            if item and item not in ordered and item not in BLOCKED_VOICES:
+                ordered.append(item)
+        return ordered
+
+    def configure(
+        self,
+        voice=None,
+        voices=None,
+        pitch=None,
+        rate=None,
+        gender=None,
+        fallback_voices=None,
+    ):
+        """Меняет голос на лету (смена персонажа без перезапуска)."""
+
+        if gender is not None:
+            self.gender = _normalize_gender(gender)
+        if voice is not None:
+            self.voice = voice
+        if pitch is not None:
+            self.pitch = pitch
+        if rate is not None:
+            self.rate_value = rate
+            self.rate = self._convert_rate(rate)
+        self.voices = self._build_chain(
+            self.voice,
+            voices,
+            fallback_voices,
+        )
+        self._voice_failures.clear()
+        log.info(
+            f"[TTS] Персонаж обновлён: голоса {', '.join(self.voices)}, "
+            f"пол {self.gender}."
+        )
 
     def _convert_rate(self, rate: int) -> str:
         difference = rate - 175
@@ -401,7 +462,7 @@ class TTS:
             engine.setProperty("rate", int(self.rate_value or 175))
             chosen = None
             for voice in engine.getProperty("voices") or []:
-                if not _is_male_offline_voice(voice):
+                if not _is_offline_voice_of_gender(voice, self.gender):
                     continue
                 if not _is_russian_voice(voice):
                     continue
@@ -409,8 +470,8 @@ class TTS:
                 break
             if chosen is None:
                 log.info(
-                    "[TTS] Мужской русский офлайн-голос не найден; "
-                    "женский fallback отключён."
+                    f"[TTS] Русский офлайн-голос ({self.gender}) "
+                    "не найден; другой пол не используется."
                 )
                 return False
             engine.setProperty("voice", chosen.id)
@@ -427,6 +488,12 @@ class TTS:
             return False
 
     def speak(self, text: str) -> bool:
+        # Один синтез за раз: звонок на ПК может прийти, пока ассистент
+        # ещё договаривает финальный ответ.
+        with self._speak_lock:
+            return self._speak_locked(text)
+
+    def _speak_locked(self, text: str) -> bool:
         text = clean_for_speech(text)
 
         if not text:

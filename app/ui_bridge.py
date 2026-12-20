@@ -2,8 +2,16 @@ import os
 import threading
 import time
 
+from app import (
+    call_service,
+    characters,
+    i18n,
+    performance,
+    persona,
+    telemetry,
+    ui_theme,
+)
 from app import config as config_module
-from app import i18n, performance, persona, telemetry, ui_theme
 from app.camera_service import (
     QUALITY_PRESETS,
     get_camera_service,
@@ -98,6 +106,7 @@ class UiBridge:
         self._event_cursors = {}
         self._remote_url = ""
         self._remote_manager = None
+        self._character_cache = None
 
     def attach_remote(self, server):
         """Запоминает адрес remote-сервера для абсолютных ссылок HUD."""
@@ -281,8 +290,26 @@ class UiBridge:
         except Exception as error:
             data["camera"] = {"running": False, "error": str(error)}
             data["gesture"] = {"running": False, "error": str(error)}
+        try:
+            data["call"] = call_service.snapshot()
+        except Exception:
+            data["call"] = None
 
         return data
+
+    def _character_payload(self, config=None):
+        if config is None:
+            config = config_module.read_config_file() or {}
+        character = characters.public_item(
+            persona.normalize_config(config)["character"]
+        )
+        self._character_cache = character
+        return character
+
+    def _cached_character(self):
+        if self._character_cache is None:
+            return self._character_payload()
+        return self._character_cache
 
     def bootstrap(self):
         with self._lock:
@@ -298,6 +325,8 @@ class UiBridge:
             {
                 "catalog": catalog,
                 "settings": self.settings_payload(),
+                "character": self._character_payload(config),
+                "call_settings": call_service.public_settings(),
                 "palette": self.palette(),
                 "greeting": persona.get_time_greeting(),
                 "version": "MK X",
@@ -386,6 +415,7 @@ class UiBridge:
                 config.get("silence_duration", 0.7)
             ),
             "chat_mode": str(config.get("chat_mode", "tasks")),
+            "character": persona.normalize_config(config)["character"],
             "language": str(config.get("language", "ru")),
             "active_profile": config_module.get_active_profile(config),
         }
@@ -676,6 +706,93 @@ class UiBridge:
             config["language"] = code
             config_module.save_config(config)
         return {"language": code}
+
+    def get_characters(self):
+        config = config_module.read_config_file() or {}
+        active = persona.normalize_config(config)["character"]
+        return {
+            "active": active,
+            "items": characters.list_characters(),
+        }
+
+    def set_character(self, payload):
+        character_id = characters.normalize_id(payload.get("character"))
+        config = config_module.read_config_file()
+        if not config:
+            raise ValueError("Не удалось прочитать config.")
+        characters.apply_character(config, character_id)
+        config_module.save_config(config)
+        characters.notify(config)
+        character = self._character_payload(config)
+        return {
+            "active": character_id,
+            "name": character["name"],
+            "character": character,
+            "message": f"Персонаж: {character['name']}.",
+        }
+
+    # ------------------------------------------------------------------
+    # Звонки-уведомления
+    # ------------------------------------------------------------------
+
+    def get_call_settings(self):
+        return {
+            "settings": call_service.public_settings(),
+            "call": call_service.snapshot(),
+        }
+
+    def save_call_settings(self, payload):
+        updates = payload.get("settings")
+        if not isinstance(updates, dict):
+            updates = {
+                key: value
+                for key, value in payload.items()
+                if key not in {"settings", "call"}
+            }
+        settings = call_service.update_settings(updates)
+        return {
+            "settings": settings,
+            "message": "Настройки звонков сохранены.",
+        }
+
+    def test_call(self, payload):
+        text = str(
+            payload.get("message") or payload.get("text") or ""
+        ).strip()
+        if not text:
+            config = config_module.read_config_file() or {}
+            character = characters.public_item(
+                persona.normalize_config(config)["character"]
+            )
+            text = f"Тестовый звонок от {character['name']}. Связь работает."
+        call = call_service.notify_text(
+            "Тестовый звонок",
+            text,
+            reason="manual",
+            force=True,
+        )
+        return {"ok": call is not None, "call": call}
+
+    def call_answer(self, payload):
+        call_id = str(payload.get("call_id") or payload.get("id") or "")
+        call = call_service.answer_call(call_id or None, by="desktop")
+        if not call:
+            raise ValueError("Активный звонок не найден.")
+        return {"ok": True, "call": call}
+
+    def call_decline(self, payload):
+        call_id = str(payload.get("call_id") or payload.get("id") or "")
+        call = call_service.decline_call(call_id or None, by="desktop")
+        if not call:
+            raise ValueError("Активный звонок не найден.")
+        return {"ok": True, "call": call}
+
+    def call_end(self, payload):
+        call_id = str(payload.get("call_id") or payload.get("id") or "")
+        call = call_service.end_call(call_id or None, by="desktop")
+        if not call:
+            raise ValueError("Активный звонок не найден.")
+        return {"ok": True, "call": call}
 
     # ------------------------------------------------------------------
     # Камера и жесты
@@ -978,6 +1095,7 @@ class UiBridge:
         data = self._assistant().bootstrap()
         # Мини-окно само решает, включать ли тяжёлые анимации.
         data["performance"] = performance.bootstrap_payload()
+        data["character"] = self._character_payload()
         return data
 
     def mini_action(self, payload):
@@ -1018,7 +1136,7 @@ class UiBridge:
             )
         with self._cursor_lock:
             self._event_cursors["mini"] = latest
-        return {"events": events}
+        return {"events": events, "character": self._cached_character()}
 
     def mini_result(self, payload):
         job_id = payload.get("job_id") or payload.get("id")
@@ -1089,6 +1207,14 @@ class UiBridge:
             "get_profiles": lambda: self.get_profiles(),
             "set_profile": lambda: self.set_profile(payload),
             "set_language": lambda: self.set_language(payload),
+            "get_characters": lambda: self.get_characters(),
+            "set_character": lambda: self.set_character(payload),
+            "get_call_settings": lambda: self.get_call_settings(),
+            "save_call_settings": lambda: self.save_call_settings(payload),
+            "test_call": lambda: self.test_call(payload),
+            "call_answer": lambda: self.call_answer(payload),
+            "call_decline": lambda: self.call_decline(payload),
+            "call_end": lambda: self.call_end(payload),
             "get_camera": lambda: self.get_camera(),
             "get_camera_stream_url": lambda: self.get_camera_stream_url(),
             "get_scheduler": lambda: self.get_scheduler(),

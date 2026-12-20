@@ -794,6 +794,53 @@ class LLMClient:
             self._handle_request_error(error)
             return ""
 
+    def ask_messages(
+        self,
+        messages,
+        system=None,
+        max_tokens=None,
+        temperature=0.6,
+    ):
+        """Ответ на явный список сообщений без изменения общей истории.
+
+        Нужен для отдельных диалогов (например, живого телефонного звонка),
+        где у разговора своя история и свой системный промпт.
+        """
+
+        if not self.use_llm or (
+            not self.api_key and not self.allow_without_key
+        ):
+            return ""
+
+        prepared = []
+        if system:
+            prepared.append({"role": "system", "content": str(system)})
+        for item in messages or []:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "").strip().lower()
+            content = str(item.get("content") or "").strip()
+            if role in {"user", "assistant", "system"} and content:
+                prepared.append({"role": role, "content": content})
+        if not prepared:
+            return ""
+
+        payload = {
+            "model": self.model,
+            "messages": prepared,
+            "temperature": float(temperature),
+            "max_tokens": int(max_tokens or min(self.max_tokens, 800)),
+            "stream": False,
+        }
+        try:
+            message = self._request(payload)
+            if not message:
+                return ""
+            return _strip_dsml(message.get("content") or "").strip()
+        except Exception as error:
+            self._handle_request_error(error)
+            return ""
+
     def ask_stream(self, prompt, system=None, on_delta=None):
         """Потоковый вариант ask(): SSE-стриминг для chat-режима.
 
@@ -939,7 +986,15 @@ class LLMClient:
             result = "Ошибка: некорректные аргументы инструмента."
         else:
             try:
-                result = tool_executor(name, arguments)
+                if (
+                    task_manager is not None
+                    and task_id
+                    and hasattr(task_manager, "using_task")
+                ):
+                    with task_manager.using_task(task_id):
+                        result = tool_executor(name, arguments)
+                else:
+                    result = tool_executor(name, arguments)
                 if result is None:
                     result = "Инструмент не вернул результат."
                 if result == "__USER_CANCELLED__":

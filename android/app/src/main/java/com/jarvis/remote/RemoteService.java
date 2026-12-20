@@ -12,18 +12,24 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
+import org.json.JSONObject;
+
 /**
  * Foreground-сервис: держит процесс живым, показывает уведомление
- * «JARVIS онлайн» и периодически проверяет /health сервера.
+ * «JARVIS онлайн», периодически проверяет /health сервера и слушает
+ * long-poll входящих звонков /call/events.
  */
 public class RemoteService extends Service {
 
+    public static final String ACTION_CALL_DECLINE =
+            "com.jarvis.remote.CALL_DECLINE";
     private static final String CHANNEL = "jarvis_status";
     private static final int NOTIFICATION_ID = 42;
     private static final long CHECK_INTERVAL_MS = 30_000L;
@@ -33,6 +39,9 @@ public class RemoteService extends Service {
     private volatile boolean online = false;
     private volatile boolean checking = false;
     private volatile long lastRdvAttempt = 0L;
+    private volatile boolean destroyed = false;
+    private Thread callThread;
+    private PowerManager.WakeLock wakeLock;
 
     private final Runnable healthCheck = new Runnable() {
         @Override
@@ -42,6 +51,9 @@ public class RemoteService extends Service {
                 new Thread(RemoteService.this::checkHealth,
                         "JARVIS-Health").start();
             }
+            if (!destroyed && (callThread == null || !callThread.isAlive())) {
+                startCallPolling();
+            }
             handler.postDelayed(this, CHECK_INTERVAL_MS);
         }
     };
@@ -49,9 +61,73 @@ public class RemoteService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        destroyed = false;
         createChannel();
+        CallController.get(this).ensureChannel();
         startForeground(NOTIFICATION_ID, buildNotification("JARVIS: подключение…"));
+        try {
+            PowerManager power = (PowerManager) getSystemService(
+                    Context.POWER_SERVICE);
+            if (power != null) {
+                wakeLock = power.newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK,
+                        "JarvisRemote:call-poll");
+                wakeLock.setReferenceCounted(false);
+                wakeLock.acquire();
+            }
+        } catch (Exception ignored) {
+        }
         handler.post(healthCheck);
+        startCallPolling();
+    }
+
+    /** Long-poll /call/events: телефон узнаёт о звонке за секунды. */
+    private void startCallPolling() {
+        if (callThread != null && callThread.isAlive()) {
+            return;
+        }
+        callThread = new Thread(() -> {
+            long revision = Long.MIN_VALUE;
+            while (!destroyed) {
+                if (!JarvisApi.configured(this)) {
+                    if (!sleepQuietly(3000)) {
+                        break;
+                    }
+                    continue;
+                }
+                long after = revision == Long.MIN_VALUE ? -1L : revision;
+                try {
+                    JSONObject data = JarvisApi.callEvents(this, after, 25);
+                    long newRevision = data.optLong("revision", after);
+                    JSONObject call = data.optJSONObject("call");
+                    if (revision != Long.MIN_VALUE && newRevision < revision) {
+                        // Сервер перезапущен — заново получаем снимок.
+                        revision = -1L;
+                        continue;
+                    }
+                    revision = newRevision;
+                    CallController.get(this).onServerCall(call);
+                } catch (Exception error) {
+                    // Обрыв/перезапуск сервера: после паузы заново
+                    // запрашиваем актуальное состояние звонка.
+                    revision = -1L;
+                    if (!sleepQuietly(3000)) {
+                        break;
+                    }
+                }
+            }
+        }, "JARVIS-CallPoll");
+        callThread.setDaemon(true);
+        callThread.start();
+    }
+
+    private boolean sleepQuietly(long millis) {
+        try {
+            Thread.sleep(millis);
+            return !destroyed;
+        } catch (InterruptedException stopped) {
+            return false;
+        }
     }
 
     private void createChannel() {
@@ -155,12 +231,33 @@ public class RemoteService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_CALL_DECLINE.equals(intent.getAction())) {
+            CallController.get(this).declineFromNotification(
+                    intent.getStringExtra(CallController.EXTRA_CALL_ID));
+        }
+        if (!destroyed && (callThread == null || !callThread.isAlive())) {
+            startCallPolling();
+        }
         return START_STICKY;
     }
 
     @Override
     public void onDestroy() {
+        destroyed = true;
         handler.removeCallbacks(healthCheck);
+        if (callThread != null) {
+            callThread.interrupt();
+        }
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            CallController.get(this).shutdown();
+        } catch (Exception ignored) {
+        }
         super.onDestroy();
     }
 

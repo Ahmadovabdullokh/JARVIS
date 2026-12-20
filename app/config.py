@@ -710,11 +710,19 @@ def get_tts_config(config: dict) -> dict:
         config.get("tts_output_device", ""),
     )
 
+    fallback = tts.get("fallback_voices")
+    if not isinstance(fallback, list):
+        fallback = None
+
     return {
         "rate": int(tts.get("rate", config.get("tts_rate", 175))),
         "voice": voice,
         "pitch": str(tts.get("pitch", config.get("tts_pitch", "-12Hz"))),
         "voices": [str(item) for item in voices],
+        "fallback_voices": (
+            [str(item) for item in fallback] if fallback is not None else None
+        ),
+        "gender": str(tts.get("gender", "male") or "male"),
         "output_device": str(device or "").strip() or None,
         "stream_sentences": bool(
             tts.get(

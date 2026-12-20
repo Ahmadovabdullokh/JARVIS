@@ -1,6 +1,8 @@
 :root {
+  /* Базовые поверхности (тема JARVIS) */
   --bg: #0a0405;
   --bg-soft: #120708;
+  --bg-deep: #070203;
   --panel: #190b0c;
   --panel-alt: #231012;
   --card: #2a1315;
@@ -11,6 +13,8 @@
   --text: #fff1dd;
   --muted: #dda274;
   --dim: #8d5a3c;
+
+  /* Акценты */
   --accent: #ff3b2f;
   --accent-soft: #ff8b7e;
   --accent-dark: #9c1410;
@@ -24,14 +28,59 @@
   --error: #ff2a1a;
   --warning: #ffb020;
   --success: #ffd166;
+
+  /* Каналы RGB для полупрозрачных заливок */
+  --bg-rgb: 10, 4, 5;
+  --bg-soft-rgb: 18, 7, 8;
+  --bg-deep-rgb: 7, 2, 3;
+  --panel-rgb: 25, 11, 12;
+  --panel-alt-rgb: 35, 16, 18;
+  --card-rgb: 42, 19, 21;
+  --card-alt-rgb: 52, 24, 26;
+  --border-rgb: 99, 48, 31;
+  --border-soft-rgb: 61, 28, 21;
+  --text-rgb: 255, 241, 221;
+  --muted-rgb: 221, 162, 116;
+  --dim-rgb: 141, 90, 60;
+  --accent-rgb: 255, 59, 47;
+  --accent-soft-rgb: 255, 139, 126;
+  --accent-dark-rgb: 156, 20, 16;
+  --gold-rgb: 255, 201, 77;
+  --gold-soft-rgb: 255, 231, 171;
+  --gold-dark-rgb: 181, 122, 16;
+  --ice-rgb: 191, 239, 255;
+  --ice-soft-rgb: 236, 252, 255;
+  --violet-rgb: 255, 159, 67;
+  --violet-dark-rgb: 180, 83, 9;
+  --error-rgb: 255, 42, 26;
+  --warning-rgb: 255, 176, 32;
+  --success-rgb: 255, 209, 102;
+
+  /* Семантика и служебные цвета */
   --user-bg: #2b1012;
   --assistant-bg: #1b0d0e;
   --error-bg: #2a0808;
-  --glass: rgba(25, 11, 12, 0.8);
+  --ink-on-accent: #2a1000;
+  --code-bg: #0b0506;
+  --code-text: #ffd9bd;
+  --scroll-thumb: #53241a;
+  --scroll-thumb-hover: #7a3a24;
+  --glass: rgba(var(--panel-rgb), 0.8);
   --shadow: 0 22px 60px rgba(0, 0, 0, 0.55);
-  --glow: 0 0 26px rgba(255, 59, 47, 0.2);
-  --glow-gold: 0 0 30px rgba(255, 201, 77, 0.22);
-  --glow-ice: 0 0 34px rgba(191, 239, 255, 0.35);
+  --glow: 0 0 26px rgba(var(--accent-rgb), 0.2);
+  --glow-gold: 0 0 30px rgba(var(--gold-rgb), 0.22);
+  --glow-ice: 0 0 34px rgba(var(--ice-rgb), 0.35);
+
+  /* Реактор (canvas в ui/js/reactor.js) */
+  --reactor-starting: #bfefff;
+  --reactor-ready: #ffc94d;
+  --reactor-listening: #ff3b2f;
+  --reactor-processing: #ff9f43;
+  --reactor-thinking: #ff9f43;
+  --reactor-speaking: #ffd166;
+  --reactor-error: #ff2a1a;
+  --reactor-stopped: #8d5a3c;
+
   --radius: 16px;
   --radius-sm: 10px;
   --font: "Exo 2", "Segoe UI", "Inter", sans-serif;

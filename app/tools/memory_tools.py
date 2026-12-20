@@ -109,6 +109,65 @@ def register(registry):
         return "Память очищена."
 
     @registry.tool(
+        "memory_purge_preview",
+        "Показать, что будет удалено из памяти, ничего не меняя.",
+        {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "profile_keys": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                },
+                "indexes": {"type": "array", "items": {"type": "integer"}},
+                "keep_last": {"type": "integer"},
+            },
+            "required": [],
+        },
+        category="memory",
+    )
+    def memory_purge_preview(query=None, profile_keys=None, indexes=None,
+                             keep_last=None):
+        plan = _memory().purge(
+            query=query,
+            profile_keys=profile_keys,
+            indexes=indexes,
+            keep_last=keep_last,
+            dry_run=True,
+        )
+        return _format_plan(plan)
+
+    @registry.tool(
+        "memory_purge",
+        "Удалить из памяти только выбранные факты и ключи профиля.",
+        {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "profile_keys": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                },
+                "indexes": {"type": "array", "items": {"type": "integer"}},
+                "keep_last": {"type": "integer"},
+            },
+            "required": [],
+        },
+        category="memory",
+        danger="confirm",
+    )
+    def memory_purge(query=None, profile_keys=None, indexes=None,
+                     keep_last=None):
+        plan = _memory().purge(
+            query=query,
+            profile_keys=profile_keys,
+            indexes=indexes,
+            keep_last=keep_last,
+            dry_run=False,
+        )
+        return _format_plan(plan)
+
+    @registry.tool(
         "memory_stats",
         "Статистика памяти.",
         {"type": "object", "properties": {}, "required": []},
@@ -222,6 +281,30 @@ def register(registry):
             if needle in line.lower():
                 matches.append(line)
         return "\n".join(matches[-int(limit or 20) :]) or "Ничего не найдено."
+
+
+def _format_plan(plan):
+    if not plan.get("changed"):
+        return "Нечего удалять: под фильтры ничего не подошло."
+
+    lines = []
+    if plan.get("dry_run"):
+        lines.append("Предпросмотр (файл не изменён):")
+    else:
+        lines.append("Удалено из памяти:")
+
+    for fact in plan.get("facts", []):
+        lines.append(f"- факт: {fact}")
+    for key in plan.get("profile", []):
+        lines.append(f"- профиль: {key}")
+
+    if not plan.get("dry_run"):
+        backup = plan.get("backup")
+        lines.append(
+            f"Резервная копия: {backup}" if backup
+            else "Резервная копия не создана."
+        )
+    return "\n".join(lines)
 
 
 def _profile_value(memory, key):

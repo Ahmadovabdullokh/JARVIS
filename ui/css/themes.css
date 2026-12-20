@@ -1,0 +1,297 @@
+/* Темы персонажей. Подключается после tokens.css в index.html и mini.html.
+   body[data-character="..."] выставляет палитру и форму элементов; значения
+   по умолчанию (JARVIS) заданы в tokens.css. */
+
+/* ------------------------------------------------------------------ */
+/* Сакура — тёплая аниме-палитра: сакура, слива, лунный свет            */
+/* ------------------------------------------------------------------ */
+
+body[data-character="sakura"] {
+  --bg: #160813;
+  --bg-soft: #210c1c;
+  --bg-deep: #10050e;
+  --panel: #281026;
+  --panel-alt: #341632;
+  --card: #3d1a3c;
+  --card-alt: #4b2149;
+  --border: #8f4677;
+  --border-soft: #5c2b51;
+  --grid: #3a1837;
+  --text: #fff0f7;
+  --muted: #eab5d3;
+  --dim: #ad7aa0;
+
+  --accent: #ff5c9a;
+  --accent-soft: #ffa8c9;
+  --accent-dark: #b01f62;
+  --gold: #ffc9e0;
+  --gold-soft: #ffe8f2;
+  --gold-dark: #d17ba5;
+  --ice: #cfe4ff;
+  --ice-soft: #eef5ff;
+  --violet: #c39bff;
+  --violet-dark: #7d4bd1;
+  --error: #ff5c7a;
+  --warning: #ffb86b;
+  --success: #7ff0c8;
+
+  --bg-rgb: 22, 8, 19;
+  --bg-soft-rgb: 33, 12, 28;
+  --bg-deep-rgb: 16, 5, 14;
+  --panel-rgb: 40, 16, 38;
+  --panel-alt-rgb: 52, 22, 50;
+  --card-rgb: 61, 26, 60;
+  --card-alt-rgb: 75, 33, 73;
+  --border-rgb: 143, 70, 119;
+  --border-soft-rgb: 92, 43, 81;
+  --text-rgb: 255, 240, 247;
+  --muted-rgb: 234, 181, 211;
+  --dim-rgb: 173, 122, 160;
+  --accent-rgb: 255, 92, 154;
+  --accent-soft-rgb: 255, 168, 201;
+  --accent-dark-rgb: 176, 31, 98;
+  --gold-rgb: 255, 201, 224;
+  --gold-soft-rgb: 255, 232, 242;
+  --gold-dark-rgb: 209, 123, 165;
+  --ice-rgb: 207, 228, 255;
+  --ice-soft-rgb: 238, 245, 255;
+  --violet-rgb: 195, 155, 255;
+  --violet-dark-rgb: 125, 75, 209;
+  --error-rgb: 255, 92, 122;
+  --warning-rgb: 255, 184, 107;
+  --success-rgb: 127, 240, 200;
+
+  --user-bg: #3a1538;
+  --assistant-bg: #240f22;
+  --error-bg: #3a1220;
+  --ink-on-accent: #2a0a1e;
+  --code-bg: #150712;
+  --code-text: #ffd7e8;
+  --scroll-thumb: #6b335f;
+  --scroll-thumb-hover: #8f4677;
+  --glass: rgba(var(--panel-rgb), 0.8);
+  --shadow: 0 22px 60px rgba(0, 0, 0, 0.5);
+  --glow: 0 0 26px rgba(var(--accent-rgb), 0.24);
+  --glow-gold: 0 0 30px rgba(var(--gold-rgb), 0.28);
+  --glow-ice: 0 0 34px rgba(var(--ice-rgb), 0.35);
+
+  --reactor-starting: #cfe4ff;
+  --reactor-ready: #ffc9e0;
+  --reactor-listening: #ff5c9a;
+  --reactor-processing: #c39bff;
+  --reactor-thinking: #c39bff;
+  --reactor-speaking: #ffb3d1;
+  --reactor-error: #ff5c7a;
+  --reactor-stopped: #ad7aa0;
+
+  --radius: 22px;
+  --radius-sm: 14px;
+}
+
+/* Сакура: мягкие скругления вместо срезанных углов и лепестки */
+body[data-character="sakura"] .primary-button,
+body[data-character="sakura"] .danger-button,
+body[data-character="sakura"] .ghost-button,
+body[data-character="sakura"] .nav-item,
+body[data-character="sakura"] .message .message-body {
+  clip-path: none;
+  border-radius: 14px;
+}
+
+body[data-character="sakura"] .sidebar,
+body[data-character="sakura"] .context-panel,
+body[data-character="sakura"] .chat-surface,
+body[data-character="sakura"] .settings-card,
+body[data-character="sakura"] .metric-card,
+body[data-character="sakura"] .task-card,
+body[data-character="sakura"] .timeline-item,
+body[data-character="sakura"] .command-row,
+body[data-character="sakura"] .palette-box,
+body[data-character="sakura"] .toast {
+  border-radius: 18px;
+}
+
+body[data-character="sakura"] .toast {
+  clip-path: none;
+}
+
+body[data-character="sakura"] .select,
+body[data-character="sakura"] .input,
+body[data-character="sakura"] #chat-input,
+body[data-character="sakura"] .quick-actions button,
+body[data-character="sakura"] .filter,
+body[data-character="sakura"] .mode-chip,
+body[data-character="sakura"] .count-chip,
+body[data-character="sakura"] .live-badge {
+  clip-path: none;
+  border-radius: 12px;
+}
+
+body[data-character="sakura"] .embers span {
+  top: -24px;
+  bottom: auto;
+  width: 11px;
+  height: 7px;
+  background: linear-gradient(135deg, var(--accent-soft), var(--accent));
+  border-radius: 80% 0 80% 0;
+  box-shadow: 0 0 12px rgba(var(--accent-rgb), 0.4);
+  animation-name: petal-fall;
+}
+
+body[data-character="sakura"] .embers span:nth-child(4n) {
+  background: linear-gradient(135deg, var(--gold-soft), var(--gold));
+  box-shadow: 0 0 12px rgba(var(--gold-rgb), 0.4);
+}
+
+@keyframes petal-fall {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -24px, 0) rotate(0deg);
+  }
+  10% {
+    opacity: 0.9;
+  }
+  70% {
+    opacity: 0.65;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(42px, 108vh, 0) rotate(260deg);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Кира — холодный индиго и лёд, колючие углы и кристаллы               */
+/* ------------------------------------------------------------------ */
+
+body[data-character="kira"] {
+  --bg: #070b1a;
+  --bg-soft: #0e142b;
+  --bg-deep: #050713;
+  --panel: #121a36;
+  --panel-alt: #1b2549;
+  --card: #232f5c;
+  --card-alt: #2c3a70;
+  --border: #3f5599;
+  --border-soft: #283766;
+  --grid: #182246;
+  --text: #eef2ff;
+  --muted: #a9b7e6;
+  --dim: #6f7fb8;
+
+  --accent: #7c5cff;
+  --accent-soft: #b7a4ff;
+  --accent-dark: #4027b8;
+  --gold: #7fe0ff;
+  --gold-soft: #d6f5ff;
+  --gold-dark: #2f8fc0;
+  --ice: #e2e8ff;
+  --ice-soft: #f5f7ff;
+  --violet: #ff7aa8;
+  --violet-dark: #c23a73;
+  --error: #ff5c7a;
+  --warning: #ffc857;
+  --success: #6ff0c0;
+
+  --bg-rgb: 7, 11, 26;
+  --bg-soft-rgb: 14, 20, 43;
+  --bg-deep-rgb: 5, 7, 19;
+  --panel-rgb: 18, 26, 54;
+  --panel-alt-rgb: 27, 37, 73;
+  --card-rgb: 35, 47, 92;
+  --card-alt-rgb: 44, 58, 112;
+  --border-rgb: 63, 85, 153;
+  --border-soft-rgb: 40, 55, 102;
+  --text-rgb: 238, 242, 255;
+  --muted-rgb: 169, 183, 230;
+  --dim-rgb: 111, 127, 184;
+  --accent-rgb: 124, 92, 255;
+  --accent-soft-rgb: 183, 164, 255;
+  --accent-dark-rgb: 64, 39, 184;
+  --gold-rgb: 127, 224, 255;
+  --gold-soft-rgb: 214, 245, 255;
+  --gold-dark-rgb: 47, 143, 192;
+  --ice-rgb: 226, 232, 255;
+  --ice-soft-rgb: 245, 247, 255;
+  --violet-rgb: 255, 122, 168;
+  --violet-dark-rgb: 194, 58, 115;
+  --error-rgb: 255, 92, 122;
+  --warning-rgb: 255, 200, 87;
+  --success-rgb: 111, 240, 192;
+
+  --user-bg: #1a2452;
+  --assistant-bg: #0d1430;
+  --error-bg: #2a1020;
+  --ink-on-accent: #080a1a;
+  --code-bg: #060a18;
+  --code-text: #cfe6ff;
+  --scroll-thumb: #2c3a70;
+  --scroll-thumb-hover: #3f5599;
+  --glass: rgba(var(--panel-rgb), 0.8);
+  --shadow: 0 22px 60px rgba(0, 0, 0, 0.55);
+  --glow: 0 0 26px rgba(var(--accent-rgb), 0.24);
+  --glow-gold: 0 0 30px rgba(var(--gold-rgb), 0.26);
+  --glow-ice: 0 0 34px rgba(var(--ice-rgb), 0.35);
+
+  --reactor-starting: #e2e8ff;
+  --reactor-ready: #7fe0ff;
+  --reactor-listening: #7c5cff;
+  --reactor-processing: #ff7aa8;
+  --reactor-thinking: #ff7aa8;
+  --reactor-speaking: #b7a4ff;
+  --reactor-error: #ff5c7a;
+  --reactor-stopped: #6f7fb8;
+
+  --radius: 8px;
+  --radius-sm: 6px;
+}
+
+body[data-character="kira"] .embers span {
+  width: 4px;
+  height: 4px;
+  background: linear-gradient(135deg, var(--gold-soft), var(--gold));
+  border-radius: 1px;
+  box-shadow: 0 0 10px 2px rgba(var(--gold-rgb), 0.5);
+  animation-name: crystal-rise;
+}
+
+body[data-character="kira"] .embers span:nth-child(4n) {
+  background: linear-gradient(135deg, var(--accent-soft), var(--accent));
+  box-shadow: 0 0 11px 2px rgba(var(--accent-rgb), 0.55);
+}
+
+@keyframes crystal-rise {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(0.7);
+  }
+  12% {
+    opacity: 0.85;
+  }
+  70% {
+    opacity: 0.5;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(22px, -102vh, 0) rotate(225deg) scale(1.15);
+  }
+}
+
+body[data-character="kira"] .brand-name {
+  letter-spacing: 0.26em;
+}
+
+body[data-character="kira"] .page-head h1 {
+  letter-spacing: 0.1em;
+}
+
+body[data-character="kira"]::before {
+  opacity: 0.72;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body[data-character="sakura"] .embers span,
+  body[data-character="kira"] .embers span {
+    animation-name: none;
+  }
+}

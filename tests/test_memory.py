@@ -80,6 +80,72 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(self.memory.forget("квантовая физика"), [])
         self.assertEqual(len(self.memory.facts()), 1)
 
+    def test_purge_preview_does_not_touch_file(self):
+        self.memory.remember("Любимый браузер — Chrome")
+        self.memory.remember("Любимый цвет — синий")
+        before = self.path.read_text(encoding="utf-8")
+
+        plan = self.memory.purge(query="браузер", dry_run=True)
+
+        self.assertTrue(plan["changed"])
+        self.assertEqual(plan["facts"], ["Любимый браузер — Chrome"])
+        self.assertEqual(self.path.read_text(encoding="utf-8"), before)
+        self.assertEqual(len(self.memory.facts()), 2)
+
+    def test_purge_removes_only_matched_facts(self):
+        self.memory.remember("Любимый браузер — Chrome")
+        self.memory.remember("Любимый цвет — синий")
+
+        plan = self.memory.purge(query="браузер", dry_run=False)
+
+        self.assertEqual(plan["facts"], ["Любимый браузер — Chrome"])
+        self.assertEqual(self.memory.facts(), ["Любимый цвет — синий"])
+
+    def test_purge_by_index_and_profile_key(self):
+        self.memory.remember("Первый факт")
+        self.memory.remember("Второй факт")
+        self.memory.set_profile("Имя пользователя", "Ахмад")
+        self.memory.set_profile("Город", "Воронеж")
+
+        plan = self.memory.purge(
+            indexes=[1],
+            profile_keys=["Город"],
+            dry_run=False,
+        )
+
+        self.assertEqual(plan["facts"], ["Первый факт"])
+        self.assertEqual(plan["profile"], ["Город"])
+        self.assertEqual(self.memory.facts(), ["Второй факт"])
+        self.assertNotIn("Город", self.memory.summary())
+        self.assertIn("Имя пользователя", self.memory.summary())
+
+    def test_purge_keep_last_keeps_newest(self):
+        for index in range(4):
+            self.memory.remember(f"Факт {index}")
+
+        self.memory.purge(keep_last=2, dry_run=False)
+
+        self.assertEqual(self.memory.facts(), ["Факт 2", "Факт 3"])
+
+    def test_purge_creates_backup(self):
+        self.memory.remember("Любимый браузер — Chrome")
+
+        plan = self.memory.purge(query="браузер", dry_run=False)
+
+        self.assertTrue(plan["backup"])
+        backup = Path(plan["backup"])
+        self.assertTrue(backup.exists())
+        self.assertIn("Chrome", backup.read_text(encoding="utf-8"))
+
+    def test_purge_without_match_changes_nothing(self):
+        self.memory.remember("Любимый браузер — Chrome")
+
+        plan = self.memory.purge(query="квантовая физика", dry_run=False)
+
+        self.assertFalse(plan["changed"])
+        self.assertEqual(len(self.memory.facts()), 1)
+        self.assertIsNone(plan["backup"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,6 +20,7 @@
     "wake_ack": "Слушаю, сэр.",
     "follow_up_seconds": 6.0,
     "persona": {
+        "character": "jarvis",
         "name": "JARVIS",
         "address": "сэр",
         "humor": "subtle",
@@ -145,6 +146,21 @@
         "errors": true,
         "system": true,
         "telegram_control": true
+    },
+    "calls": {
+        "enabled": true,
+        "on_task_done": true,
+        "on_task_failed": true,
+        "on_schedule_done": true,
+        "include_result": true,
+        "result_chars": 220,
+        "ring_timeout_seconds": 45,
+        "call_ttl_seconds": 120,
+        "desktop_ring": true,
+        "android_ring": true,
+        "ringtone": "system",
+        "vibrate": true,
+        "audio": true
     },
     "integrations": {
         "smtp_host": "",
