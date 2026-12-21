@@ -105,6 +105,47 @@ class CallInactiveError(Exception):
     """Попытка реплики в звонке, который ещё не отвечен или уже завершён."""
 
 
+_EVENT_LISTENERS = []
+_EVENT_LISTENERS_LOCK = threading.Lock()
+
+
+def subscribe_events(callback):
+    """Регистрирует обработчик событий звонка: callback(type, call, active).
+
+    ``active`` — есть ли после события активный звонок (ringing/answered).
+    Нужен, чтобы ПК выключал микрофон на время звонка.
+    """
+
+    if not callable(callback):
+        return
+    with _EVENT_LISTENERS_LOCK:
+        if callback not in _EVENT_LISTENERS:
+            _EVENT_LISTENERS.append(callback)
+
+
+def unsubscribe_events(callback):
+    with _EVENT_LISTENERS_LOCK:
+        try:
+            _EVENT_LISTENERS.remove(callback)
+        except ValueError:
+            pass
+
+
+def _notify_event_listeners(event_type, payload, active):
+    with _EVENT_LISTENERS_LOCK:
+        listeners = list(_EVENT_LISTENERS)
+    for callback in listeners:
+        try:
+            callback(event_type, payload, bool(active))
+        except Exception as error:
+            log.info(
+                "[CALL] Обработчик события %s не сработал: %s: %s",
+                event_type,
+                type(error).__name__,
+                error,
+            )
+
+
 class VoiceCallSession:
     """История и системный промпт одного живого телефонного разговора."""
 
@@ -542,6 +583,11 @@ class CallService:
                 f"[CALL] Не удалось опубликовать {event_type}: "
                 f"{type(error).__name__}: {error}"
             )
+        try:
+            active = self.current_call() is not None
+        except Exception:
+            active = event_type in {"call_incoming", "call_answered"}
+        _notify_event_listeners(event_type, payload, active)
 
     def _publish_locked(self, event_type, call):
         payload = self.public_call(call)
@@ -1308,7 +1354,12 @@ class CallService:
         )
 
     def reset(self):
+        previous = None
         with self._lock:
+            if self._current is not None and self._current.get(
+                "state"
+            ) in ACTIVE_STATES:
+                previous = self.public_call(self._current)
             for timer in list(self._timers.values()):
                 try:
                     timer.cancel()
@@ -1322,6 +1373,8 @@ class CallService:
             self._pending_ui_events = []
             self._voice_sessions.clear()
             self._tts_entries.clear()
+        if previous is not None:
+            _notify_event_listeners("call_ended", previous, False)
 
 
 _SERVICE = None

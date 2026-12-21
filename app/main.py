@@ -50,6 +50,8 @@ _ACTIVE_AGENT = None
 _ACTIVE_LLM = None
 _LISTENER = None
 _MIC_ENABLED = True
+_CALL_MIC_MUTED = False
+_CALL_MIC_LOCK = threading.RLock()
 _TRANSCRIPT_PREVIEW = False
 _SPEAK_TEXT = True
 _BARGE_IN = False
@@ -196,38 +198,111 @@ def shutdown_screen_assistant() -> None:
 
 
 def microphone_enabled() -> bool:
-    return _MIC_ENABLED
+    return bool(_MIC_ENABLED and not _CALL_MIC_MUTED)
+
+
+def _apply_microphone_listener_state() -> bool:
+    """Приводит listener/статус к итоговому состоянию микрофона."""
+
+    effective = microphone_enabled()
+    listener = _LISTENER
+    if listener is not None:
+        try:
+            listener.mic_disabled = not effective
+            if not effective:
+                listener.close_meter()
+        except Exception:
+            pass
+    set_status("listening" if effective else "mic_off")
+    return effective
 
 
 def set_microphone_enabled(enabled: bool) -> bool:
     """Включает/выключает прослушивание микрофона.
 
     Полезно в шумной комнате: JARVIS перестаёт записывать звук, но
-    текстовый чат и озвучка ответов продолжают работать.
+    текстовый чат и озвучка ответов продолжают работать. Во время
+    активного звонка микрофон ПК принудительно выключен.
     """
     global _MIC_ENABLED
 
-    _MIC_ENABLED = bool(enabled)
-    listener = _LISTENER
-    if listener is not None:
-        try:
-            listener.mic_disabled = not _MIC_ENABLED
-            if not _MIC_ENABLED:
-                listener.close_meter()
-        except Exception:
-            pass
-    set_status("listening" if _MIC_ENABLED else "mic_off")
-    publish_ui_event(
-        "system",
-        "Микрофон включён."
-        if _MIC_ENABLED
-        else "Микрофон выключен: JARVIS не слушает комнату.",
-    )
-    return _MIC_ENABLED
+    requested = bool(enabled)
+    with _CALL_MIC_LOCK:
+        if _CALL_MIC_MUTED and requested:
+            effective = _apply_microphone_listener_state()
+            publish_ui_event(
+                "system",
+                "Микрофон отключён на время звонка.",
+            )
+            return effective
+        _MIC_ENABLED = requested
+        effective = _apply_microphone_listener_state()
+        publish_ui_event(
+            "system",
+            "Микрофон включён."
+            if effective
+            else "Микрофон выключен: JARVIS не слушает комнату.",
+        )
+        return effective
+
+
+def call_microphone_muted() -> bool:
+    return bool(_CALL_MIC_MUTED)
+
+
+def set_call_microphone_muted(muted: bool) -> bool:
+    """Выключает микрофон ПК на время звонка и возвращает его после.
+
+    Пользовательская настройка ``_MIC_ENABLED`` не теряется: если до
+    звонка микрофон был выключен вручную, после звонка он останется
+    выключенным. Пока звонок активен, включить микрофон нельзя.
+    """
+    global _CALL_MIC_MUTED
+
+    muted = bool(muted)
+    with _CALL_MIC_LOCK:
+        changed = _CALL_MIC_MUTED != muted
+        _CALL_MIC_MUTED = muted
+        effective = _apply_microphone_listener_state()
+        if changed:
+            if muted:
+                if _MIC_ENABLED:
+                    publish_ui_event(
+                        "system",
+                        "Звонок: микрофон ПК отключён.",
+                    )
+                else:
+                    publish_ui_event(
+                        "system",
+                        "Звонок: микрофон ПК остаётся выключенным.",
+                    )
+                # Локальная озвучка ПК не должна попадать в микрофон
+                # телефона во время разговора.
+                tts = _TTS
+                if tts is not None:
+                    try:
+                        tts.stop()
+                    except Exception:
+                        pass
+            elif _MIC_ENABLED and effective:
+                publish_ui_event(
+                    "system",
+                    "Звонок завершён: микрофон ПК снова включён.",
+                )
+            else:
+                publish_ui_event(
+                    "system",
+                    "Звонок завершён: микрофон ПК выключен.",
+                )
+        return effective
 
 
 def toggle_microphone() -> bool:
-    return set_microphone_enabled(not _MIC_ENABLED)
+    return set_microphone_enabled(not microphone_enabled())
+
+
+def _on_call_service_event(_event_type, _call, active=False):
+    set_call_microphone_muted(bool(active))
 
 
 def transcript_preview_enabled():
@@ -612,7 +687,7 @@ def initialize():
     global _LISTENER
     _LISTENER = listener
     try:
-        listener.mic_disabled = not _MIC_ENABLED
+        listener.mic_disabled = not microphone_enabled()
     except Exception:
         pass
     set_transcript_preview(bool(config.get("transcript_preview", False)))
@@ -1313,6 +1388,11 @@ def run_assistant(
     }
 
     _TTS = tts
+    call_service.subscribe_events(_on_call_service_event)
+    try:
+        set_call_microphone_muted(call_service.current_call() is not None)
+    except Exception:
+        set_call_microphone_muted(False)
 
     def apply_character(new_config):
         persona_config.update(persona.normalize_config(new_config))
@@ -1385,7 +1465,7 @@ def run_assistant(
     follow_up_until = 0.0
 
     def idle_status() -> None:
-        set_status("listening" if _MIC_ENABLED else "mic_off")
+        set_status("listening" if microphone_enabled() else "mic_off")
 
     def listen_for_voice_commands() -> None:
         nonlocal last_wake_ack, follow_up_until
@@ -1394,7 +1474,7 @@ def run_assistant(
             while not stop_listening.is_set():
                 if pause_listening.wait(timeout=0.1):
                     continue
-                if not _MIC_ENABLED:
+                if not microphone_enabled():
                     if stop_listening.wait(0.15):
                         break
                     continue
@@ -1417,7 +1497,7 @@ def run_assistant(
                 if pause_listening.is_set():
                     continue
 
-                if not _MIC_ENABLED:
+                if not microphone_enabled():
                     continue
 
                 if not recognized_text:
@@ -1497,6 +1577,12 @@ def run_assistant(
                     idle_status()
                     continue
 
+            if source == "voice" and call_service.current_call() is not None:
+                # Во время звонка разговор идёт через телефон; старые
+                # голосовые команды, пойманные до отключения микрофона,
+                # не должны запускать ответ ПК.
+                continue
+
             if source == "wake":
                 pause_listening.set()
                 try:
@@ -1555,6 +1641,11 @@ def run_assistant(
                 idle_status()
     finally:
         stop_listening.set()
+        call_service.unsubscribe_events(_on_call_service_event)
+        try:
+            set_call_microphone_muted(False)
+        except Exception:
+            pass
         _TTS = None
         try:
             get_scheduler().stop()

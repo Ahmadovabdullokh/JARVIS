@@ -319,6 +319,29 @@ class TestCallService:
         with pytest.raises(ValueError):
             service.ack_call(call["id"], "unknown")
 
+    def test_event_listeners_receive_active_state(self, patched_config):
+        service = call_service.get_call_service()
+        seen = []
+
+        def listener(event_type, call, active):
+            seen.append((event_type, call["state"], active))
+
+        call_service.subscribe_events(listener)
+        try:
+            call = service.create_call("Тест", "Привет")
+            assert ("call_incoming", "ringing", True) in seen
+            service.answer_call(call["id"], by="android")
+            assert ("call_answered", "answered", True) in seen
+            service.end_call(call["id"])
+            assert ("call_ended", "ended", False) in seen
+
+            seen.clear()
+            service.create_call("Ещё", "Текст")
+            call_service.reset_call_service()
+            assert ("call_ended", "ringing", False) in seen
+        finally:
+            call_service.unsubscribe_events(listener)
+
     def test_new_call_replaces_active(self, patched_config):
         service = call_service.get_call_service()
         first = service.create_call("Первый", "Раз")
