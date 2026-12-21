@@ -120,6 +120,11 @@ CHARACTERS = {
     "jarvis": {
         "name": "JARVIS",
         "address": "сэр",
+        "addresses": {
+            "male": "сэр",
+            "female": "госпожа",
+            "unspecified": "сэр",
+        },
         "gender": "male",
         "title": "Дворецкий-ИИ: сдержанный, вежливый, с сухой иронией",
         "traits": ["собранный", "вежливый", "ироничный", "заботливый"],
@@ -186,6 +191,11 @@ CHARACTERS = {
     "sakura": {
         "name": "Сакура",
         "address": "сэмпай",
+        "addresses": {
+            "male": "сэмпай",
+            "female": "сэмпай",
+            "unspecified": "сэмпай",
+        },
         "gender": "female",
         "title": "Аниме-помощница: тёплая, живая, озорная",
         "traits": ["тёплая", "энергичная", "заботливая", "озорная"],
@@ -267,6 +277,11 @@ CHARACTERS = {
     "kira": {
         "name": "Кира",
         "address": "командир",
+        "addresses": {
+            "male": "командир",
+            "female": "командир",
+            "unspecified": "командир",
+        },
         "gender": "female",
         "title": "Напарница-тсундере: строгая, гордая, заботливая",
         "traits": ["прямая", "гордая", "практичная", "заботливая"],
@@ -357,6 +372,28 @@ def get_character(character_id):
     return CHARACTERS[normalize_id(character_id)]
 
 
+def address_for_gender(character_id, gender):
+    """Обращение персонажа к пользователю с учётом пола."""
+
+    item = get_character(character_id)
+    key = str(gender or "unspecified").strip().lower()
+    if key not in ("male", "female", "unspecified"):
+        key = "unspecified"
+    addresses = item.get("addresses")
+    if isinstance(addresses, dict):
+        value = str(addresses.get(key) or "").strip()
+        if value:
+            return value
+    return str(item.get("address") or "").strip() or "сэр"
+
+
+def addresses_for_character(character_id):
+    return {
+        gender: address_for_gender(character_id, gender)
+        for gender in ("male", "female", "unspecified")
+    }
+
+
 def public_item(character_id):
     character_id = normalize_id(character_id)
     item = CHARACTERS[character_id]
@@ -364,6 +401,7 @@ def public_item(character_id):
         "id": character_id,
         "name": item["name"],
         "address": item["address"],
+        "addresses": addresses_for_character(character_id),
         "gender": item["gender"],
         "title": item["title"],
         "traits": list(item.get("traits") or []),

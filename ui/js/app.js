@@ -80,6 +80,7 @@
     onboardingMode: "",
     onboardingBusy: false,
     characterId: "",
+    character: null,
     timeGreeting: "",
     mode: "tasks",
     preview: false,
@@ -434,8 +435,43 @@
     }) || profiles[0] || null;
   }
 
+  function profileAddressByGender() {
+    const data = state.userProfile || {};
+    if (
+      data.address_by_gender &&
+      typeof data.address_by_gender === "object" &&
+      Object.keys(data.address_by_gender).length
+    ) {
+      return data.address_by_gender;
+    }
+    if (
+      state.character &&
+      state.character.addresses &&
+      typeof state.character.addresses === "object"
+    ) {
+      return state.character.addresses;
+    }
+    return USER_GENDER_AUTO_ADDRESS;
+  }
+
   function profileAutoAddress(gender) {
-    return USER_GENDER_AUTO_ADDRESS[gender] || "";
+    const map = profileAddressByGender() || {};
+    const key = gender || "unspecified";
+    if (map[key]) return map[key];
+    if (map.unspecified) return map.unspecified;
+    return "";
+  }
+
+  function characterName() {
+    if (state.character && state.character.name) return state.character.name;
+    return "";
+  }
+
+  function autoAddressPlaceholder(gender) {
+    const auto = profileAutoAddress(gender);
+    if (!auto) return "Авто: по умолчанию";
+    const name = characterName();
+    return name ? "Авто (" + name + "): " + auto : "Авто: " + auto;
   }
 
   function setKeyStatusLine(element, info) {
@@ -458,13 +494,30 @@
       hint.textContent = "Обращение к пользователю: «" + value + "».";
       return;
     }
-    if (gender === "male") {
-      hint.textContent = "Автоматически по полу: «сэр».";
-    } else if (gender === "female") {
-      hint.textContent = "Автоматически по полу: «госпожа».";
+    const auto = profileAutoAddress(gender);
+    if (auto) {
+      const name = characterName();
+      hint.textContent = name
+        ? "Автоматически для «" + name + "»: «" + auto + "»."
+        : "Автоматически: «" + auto + "».";
     } else {
       hint.textContent = "Автоматически: обращение персонажа по умолчанию.";
     }
+  }
+
+  function refreshAddressHints() {
+    if (els.setUserGender) {
+      const gender = els.setUserGender.value || "unspecified";
+      if (els.setUserAddress) {
+        els.setUserAddress.placeholder = autoAddressPlaceholder(gender);
+      }
+      updateAddressHint(
+        els.setUserAddressHint,
+        els.setUserAddress,
+        gender
+      );
+    }
+    updateOnboardAddressHint();
   }
 
   function renderUserProfileSettings() {
@@ -503,10 +556,7 @@
     if (els.setUserGender) {
       const gender = els.setUserGender.value || "unspecified";
       if (els.setUserAddress) {
-        const auto = profileAutoAddress(gender);
-        els.setUserAddress.placeholder = auto
-          ? "Авто: " + auto
-          : "Авто: по умолчанию";
+        els.setUserAddress.placeholder = autoAddressPlaceholder(gender);
       }
       updateAddressHint(
         els.setUserAddressHint,
@@ -549,10 +599,7 @@
     if (!els.onboardGender) return;
     const gender = els.onboardGender.value || "unspecified";
     if (els.onboardAddress) {
-      const auto = profileAutoAddress(gender);
-      els.onboardAddress.placeholder = auto
-        ? "Авто: " + auto
-        : "Авто: по умолчанию";
+      els.onboardAddress.placeholder = autoAddressPlaceholder(gender);
     }
     updateAddressHint(els.onboardAddressHint, els.onboardAddress, gender);
   }
@@ -778,12 +825,30 @@
 
   function applyCharacter(character) {
     if (!character || !character.id) return;
+    state.character = character;
     if (window.JarvisTheme) {
       window.JarvisTheme.apply(character);
     }
     if (state.settings) {
       state.settings.character = character.id;
     }
+    if (state.userProfile) {
+      const map = character.addresses;
+      if (map && typeof map === "object") {
+        state.userProfile.address_by_gender = map;
+      }
+      const profile = state.userProfile.profile;
+      if (profile && typeof profile === "object") {
+        if (character.address) profile.effective_address = character.address;
+        if (map && typeof map === "object") {
+          profile.auto_address =
+            map[profile.gender || "unspecified"] ||
+            map.unspecified ||
+            "";
+        }
+      }
+    }
+    refreshAddressHints();
     if (els.setCharacter) {
       const options = Array.from(els.setCharacter.options || []);
       const known = options.some(function (option) {
@@ -3843,10 +3908,7 @@
         els.setUserGender.addEventListener("change", function () {
           const gender = els.setUserGender.value || "unspecified";
           if (els.setUserAddress) {
-            const auto = profileAutoAddress(gender);
-            els.setUserAddress.placeholder = auto
-              ? "Авто: " + auto
-              : "Авто: по умолчанию";
+            els.setUserAddress.placeholder = autoAddressPlaceholder(gender);
           }
           updateAddressHint(
             els.setUserAddressHint,

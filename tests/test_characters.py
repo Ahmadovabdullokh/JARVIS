@@ -43,6 +43,39 @@ class CharacterCatalogTests(unittest.TestCase):
                 for key in required:
                     self.assertTrue(ui.get(key), key)
 
+    def test_every_character_has_distinct_gender_addresses(self):
+        addresses = {
+            character_id: characters.addresses_for_character(character_id)
+            for character_id in characters.CHARACTERS
+        }
+        self.assertEqual(
+            addresses["jarvis"],
+            {"male": "сэр", "female": "госпожа", "unspecified": "сэр"},
+        )
+        self.assertEqual(
+            addresses["sakura"],
+            {
+                "male": "сэмпай",
+                "female": "сэмпай",
+                "unspecified": "сэмпай",
+            },
+        )
+        self.assertEqual(
+            addresses["kira"],
+            {
+                "male": "командир",
+                "female": "командир",
+                "unspecified": "командир",
+            },
+        )
+        self.assertEqual(len(set(map(repr, addresses.values()))), 3)
+        for character_id, item in addresses.items():
+            with self.subTest(character=character_id):
+                self.assertEqual(
+                    characters.public_item(character_id)["addresses"],
+                    item,
+                )
+
     def test_ui_branding_matches_character(self):
         sakura = characters.public_item("sakura")
         kira = characters.public_item("kira")

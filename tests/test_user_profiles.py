@@ -82,6 +82,13 @@ class TestUserProfiles:
 
         public = user_profiles.public_profile(profile, "сэр")
         assert public["effective_address"] == "сэр"
+        sakura_public = user_profiles.public_profile(
+            profile,
+            "сэмпай",
+            addresses=characters.addresses_for_character("sakura"),
+        )
+        assert sakura_public["effective_address"] == "сэмпай"
+        assert sakura_public["auto_address"] == "сэмпай"
         assert public["api_keys"]["deepseek"] == {
             "configured": True,
             "masked": "••••3456",
@@ -117,22 +124,56 @@ class TestUserProfiles:
             == "сэмпай"
         )
 
-    def test_character_switch_keeps_user_address_from_profile(self):
-        config = _config_with_profile(gender="female", address="")
-        config["persona"] = {
-            "character": "sakura",
-            "name": "Сакура",
-            "address": "сэмпай",
+    def test_character_addresses_differ_for_same_profile(self):
+        jarvis = characters.addresses_for_character("jarvis")
+        sakura = characters.addresses_for_character("sakura")
+        kira = characters.addresses_for_character("kira")
+
+        assert jarvis == {
+            "male": "сэр",
+            "female": "госпожа",
+            "unspecified": "сэр",
         }
+        assert sakura == {
+            "male": "сэмпай",
+            "female": "сэмпай",
+            "unspecified": "сэмпай",
+        }
+        assert kira == {
+            "male": "командир",
+            "female": "командир",
+            "unspecified": "командир",
+        }
+        assert len({repr(item) for item in (jarvis, sakura, kira)}) == 3
+        for mapping in (jarvis, sakura, kira):
+            for gender in ("male", "female", "unspecified"):
+                assert (
+                    user_profiles.resolve_address(
+                        {"gender": gender, "address": ""},
+                        "сэр",
+                        addresses=mapping,
+                    )
+                    == mapping[gender]
+                )
+
+    def test_character_switch_changes_auto_address_but_keeps_custom(self):
+        config = _config_with_profile(gender="female", address="")
+        assert persona.normalize_config(config)["address"] == "госпожа"
+
+        characters.apply_character(config, "sakura")
         normalized = persona.normalize_config(config)
-        assert normalized["address"] == "госпожа"
-        assert "госпожа" in persona.call_greeting(config)
+        assert normalized["address"] == "сэмпай"
+        assert "сэмпай" in persona.call_greeting(config)
 
         characters.apply_character(config, "kira")
         normalized = persona.normalize_config(config)
-        assert normalized["character"] == "kira"
-        assert normalized["address"] == "госпожа"
-        assert "госпожа" in persona.call_greeting(config)
+        assert normalized["address"] == "командир"
+        assert "командир" in persona.call_greeting(config)
+
+        custom = _config_with_profile(gender="female", address="шеф")
+        for character_id in ("jarvis", "sakura", "kira"):
+            characters.apply_character(custom, character_id)
+            assert persona.normalize_config(custom)["address"] == "шеф"
 
     def test_prompts_include_gender_name_address_and_preferences(self):
         config = _config_with_profile(
@@ -288,6 +329,43 @@ class TestUserProfileBridge:
 
         deleted = bridge.delete_user_profile({"profile_id": second_id})
         assert len(deleted["profiles"]) == 1
+
+    def test_bridge_profile_address_follows_character(self, monkeypatch):
+        config = _config_with_profile(gender="female", address="")
+        saved, notified, events = _patch_bridge_storage(monkeypatch, config)
+        bridge = UiBridge()
+
+        jarvis = bridge.get_user_profiles()
+        assert jarvis["profile"]["effective_address"] == "госпожа"
+        assert jarvis["address_by_gender"] == {
+            "male": "сэр",
+            "female": "госпожа",
+            "unspecified": "сэр",
+        }
+
+        sakura_result = bridge.set_character({"character": "sakura"})
+        assert sakura_result["character"]["address"] == "сэмпай"
+        assert sakura_result["character"]["addresses"] == {
+            "male": "сэмпай",
+            "female": "сэмпай",
+            "unspecified": "сэмпай",
+        }
+        sakura = bridge.get_user_profiles()
+        assert sakura["profile"]["effective_address"] == "сэмпай"
+        assert sakura["address_by_gender"] == {
+            "male": "сэмпай",
+            "female": "сэмпай",
+            "unspecified": "сэмпай",
+        }
+
+        kira_result = bridge.set_character({"character": "kira"})
+        assert kira_result["character"]["address"] == "командир"
+        assert bridge.get_user_profiles()["profile"][
+            "effective_address"
+        ] == "командир"
+
+        jarvis_result = bridge.set_character({"character": "jarvis"})
+        assert jarvis_result["character"]["address"] == "госпожа"
 
     def test_get_user_profiles_masks_saved_keys(self, monkeypatch):
         config = _config_with_profile()

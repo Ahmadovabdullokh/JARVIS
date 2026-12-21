@@ -142,6 +142,7 @@ def normalize_config(config=None):
 
     character_id = characters.normalize_id(persona.get("character"))
     character = characters.get_character(character_id)
+    character_addresses = characters.addresses_for_character(character_id)
 
     raw_name = str(persona.get("name") or "").strip()
     if not raw_name and not isinstance(config.get("persona"), dict):
@@ -168,7 +169,9 @@ def normalize_config(config=None):
     )
     if full_config:
         profile = user_profiles.get_active_profile(config)
-        address = user_profiles.resolve_address(profile, base_address)
+        address = user_profiles.resolve_address(
+            profile, base_address, addresses=character_addresses
+        )
         user_name = profile["user_name"]
         user_gender = profile["gender"]
         user_preferences = profile["preferences"]

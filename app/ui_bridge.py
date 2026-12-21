@@ -323,9 +323,11 @@ class UiBridge:
                     )
             }
         normalized = persona.normalize_config(config)
-        fallback_address = characters.public_item(
-            normalized["character"]
-        )["address"]
+        character_item = characters.public_item(normalized["character"])
+        fallback_address = character_item["address"]
+        character_addresses = character_item.get("addresses") or (
+            characters.addresses_for_character(normalized["character"])
+        )
 
         llm_config = config_module.get_llm_config(config)
         groq_config = config_module.get_groq_config(config)
@@ -356,6 +358,7 @@ class UiBridge:
                     profile,
                     fallback_address=fallback_address,
                     resolved_keys=resolved_keys,
+                    addresses=character_addresses,
                 )
             )
         active = next(
@@ -367,7 +370,7 @@ class UiBridge:
             "profile": active,
             "profiles": items,
             "onboarding_required": user_profiles.onboarding_required(config),
-            "address_by_gender": dict(user_profiles.AUTO_ADDRESS),
+            "address_by_gender": dict(character_addresses),
         }
 
     def _cached_character(self):

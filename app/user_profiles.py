@@ -104,18 +104,31 @@ def normalize_style(value):
     return _STYLE_ALIASES.get(text, "auto")
 
 
-def auto_address(gender):
-    return AUTO_ADDRESS.get(normalize_gender(gender), "")
+def auto_address(gender, addresses=None):
+    """Авто-обращение: по полу и (если задано) карте персонажа."""
+
+    gender = normalize_gender(gender)
+    mapping = _as_dict(addresses)
+    if mapping:
+        value = _clean_line(mapping.get(gender), 40)
+        if value:
+            return value
+    return AUTO_ADDRESS.get(gender, "")
 
 
-def resolve_address(profile, fallback=""):
-    """Итоговое обращение: своё → по полу → обращение персонажа."""
+def resolve_address(profile, fallback="", addresses=None):
+    """Итоговое обращение: своё → по полу/персонажу → обращение персонажа.
+
+    ``addresses`` — карта вида ``{"male": ..., "female": ...,
+    "unspecified": ...}`` для выбранного персонажа. Без неё используется
+    общий набор ``AUTO_ADDRESS`` (JARVIS-совместимость).
+    """
 
     profile = _as_dict(profile)
     custom = _clean_line(profile.get("address"), 40)
     if custom:
         return custom
-    auto = auto_address(profile.get("gender"))
+    auto = auto_address(profile.get("gender"), addresses)
     if auto:
         return auto
     fallback = _clean_line(fallback, 40)
@@ -355,7 +368,9 @@ def complete_onboarding(config, payload=None):
     )
 
 
-def public_profile(raw, fallback_address="", resolved_keys=None):
+def public_profile(
+    raw, fallback_address="", resolved_keys=None, addresses=None
+):
     profile = normalize_profile(raw, _as_dict(raw).get("id"))
     title = (
         profile["title"]
@@ -386,8 +401,10 @@ def public_profile(raw, fallback_address="", resolved_keys=None):
             profile["gender"], GENDER_LABELS["unspecified"]
         ),
         "address": profile["address"],
-        "auto_address": auto_address(profile["gender"]),
-        "effective_address": resolve_address(profile, fallback_address),
+        "auto_address": auto_address(profile["gender"], addresses),
+        "effective_address": resolve_address(
+            profile, fallback_address, addresses=addresses
+        ),
         "preferences": profile["preferences"],
         "style": profile["style"],
         "style_label": STYLE_LABELS.get(

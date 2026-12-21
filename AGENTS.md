@@ -233,8 +233,10 @@ WinForms, из-за чего импорт модуля падал. Патч об
 
 - Каталог — `app/characters.py` (`CHARACTERS`): `jarvis` (по умолчанию,
   мужской голос), `sakura` (аниме-помощница), `kira` (тсундере).
-  У каждого: имя, обращение, текст характера (`prompt` с `{name}`/`{address}`),
-  голос, `voices`, `fallback_voices`, `pitch`, `rate`, `gender`.
+  У каждого: имя, обращение (`address` и карта `addresses` по полу:
+  JARVIS — «сэр»/«госпожа», Сакура — «сэмпай», Кира — «командир»),
+  текст характера (`prompt` с `{name}`/`{address}`), голос, `voices`,
+  `fallback_voices`, `pitch`, `rate`, `gender`.
 - Промпт: `persona.build_system_prompt` = блок характера + общие
   `SYSTEM_PROMPT_TEMPLATE`-правила. Правила безопасности от персонажа не зависят.
 - Смена: RPC `set_character` (LOCAL_ONLY, как `save_settings`) пишет
@@ -377,9 +379,10 @@ WinForms, из-за чего импорт модуля падал. Патч об
 
 - `app/user_profiles.py` хранит профили в `config.json` (`user_profiles`,
   `active_user_profile`): `user_name`, `gender` (`male`/`female`/`unspecified`),
-  `address` (пусто = авто по полу: «сэр»/«госпожа», иначе обращение
-  персонажа), `preferences`, `style` (`auto`/`concise`/`detailed`/
-  `friendly`/`formal`) и `api_keys` (`deepseek`, `groq`).
+  `address` (пусто = авто по персонажу и полу: JARVIS — «сэр»/«госпожа»,
+  Сакура — «сэмпай», Кира — «командир»; своё значение перекрывает всех),
+  `preferences`, `style` (`auto`/`concise`/`detailed`/`friendly`/`formal`)
+  и `api_keys` (`deepseek`, `groq`).
 - При первом запуске (активный профиль без `onboarding_completed`) HUD
   открывает полноэкранный `#onboarding` (`ui/css/onboarding.css`,
   `ui/js/app.js`): имя, пол, обращение, пожелания, стиль и API-ключи.
@@ -391,8 +394,11 @@ WinForms, из-за чего импорт модуля падал. Патч об
   только в виде `{configured, masked}`, сырые значения в UI/на телефон
   не уходят. Пустое поле ключа при сохранении не затирает старый ключ.
 - `persona.normalize_config` подмешивает активный профиль: `address`
-  (приоритетнее дефолта персонажа) и `user_name/user_gender/
-  user_preferences/user_style`. `persona.build_user_section` добавляет
+  (своё из профиля → авто по персонажу/полу через
+  `characters.addresses_for_character`) и `user_name/user_gender/
+  user_preferences/user_style`. `ui_bridge` отдаёт `addresses` в
+  `character` и `address_by_gender` в профильном payload; HUD обновляет
+  подсказки при смене персонажа. `persona.build_user_section` добавляет
   в системный и звонковый промпт обращение, имя, род пользователя,
   пожелания и стиль; локальные реплики/приветствия используют
   подставленное обращение.
