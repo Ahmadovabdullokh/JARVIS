@@ -11,7 +11,7 @@ import json
 import os
 from pathlib import Path
 
-from app import persona
+from app import persona, user_profiles
 from app.paths import (
     BASE_DIR,
     CONFIG_DIR,
@@ -28,6 +28,8 @@ DEFAULT_CONFIG = {
     "language": "ru",
     "active_profile": "default",
     "profiles": {},
+    "active_user_profile": "default",
+    "user_profiles": {},
     "plugins": {
         "enabled": True,
         "dir": "",
@@ -489,7 +491,8 @@ def get_groq_config(config: dict) -> dict:
     groq = _as_dict(config.get("groq"))
 
     api_key = (
-        groq.get("api_key")
+        user_profiles.active_api_key(config, "groq")
+        or groq.get("api_key")
         or config.get("groq_api_key")
         or os.getenv("GROQ_API_KEY")
         or _keyring_secret("groq_api_key")
@@ -596,9 +599,13 @@ def get_llm_config(config: dict) -> dict:
         "deepseek-ai": "deepseek",
     }.get(provider, provider)
 
+    profile_deepseek = user_profiles.active_api_key(config, "deepseek")
+    profile_groq = user_profiles.active_api_key(config, "groq")
+
     if provider == "deepseek":
         api_key = (
-            llm.get("api_key")
+            profile_deepseek
+            or llm.get("api_key")
             or deepseek.get("api_key")
             or config.get("deepseek_api_key")
             or os.getenv("DEEPSEEK_API_KEY")
@@ -615,7 +622,8 @@ def get_llm_config(config: dict) -> dict:
         base_url = llm.get("base_url") or deepseek.get("base_url") or ""
     elif provider == "groq":
         api_key = (
-            llm.get("api_key")
+            profile_groq
+            or llm.get("api_key")
             or config.get("groq_api_key")
             or os.getenv("GROQ_API_KEY")
             or _keyring_secret("groq_api_key")
@@ -635,7 +643,12 @@ def get_llm_config(config: dict) -> dict:
             or "http://localhost:11434/v1/chat/completions"
         )
     else:
-        api_key = llm.get("api_key") or os.getenv("LLM_API_KEY") or ""
+        api_key = (
+            user_profiles.active_api_key(config, provider)
+            or llm.get("api_key")
+            or os.getenv("LLM_API_KEY")
+            or ""
+        )
         model = llm.get("model") or config.get("llm_model") or ""
         base_url = str(llm.get("base_url") or "")
 
@@ -651,7 +664,10 @@ def get_llm_config(config: dict) -> dict:
         and "api.groq.com" in fallback_base_url
     ):
         fallback_api_key = str(
-            config.get("groq_api_key") or os.getenv("GROQ_API_KEY") or ""
+            profile_groq
+            or config.get("groq_api_key")
+            or os.getenv("GROQ_API_KEY")
+            or ""
         )
 
     if (
@@ -659,7 +675,12 @@ def get_llm_config(config: dict) -> dict:
         and not fallback_base_url
         and llm.get("auto_fallback", True)
     ):
-        groq_key = config.get("groq_api_key") or os.getenv("GROQ_API_KEY") or ""
+        groq_key = (
+            profile_groq
+            or config.get("groq_api_key")
+            or os.getenv("GROQ_API_KEY")
+            or ""
+        )
         if groq_key:
             fallback_base_url = (
                 "https://api.groq.com/openai/v1/chat/completions"

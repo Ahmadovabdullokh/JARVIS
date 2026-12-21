@@ -10,6 +10,7 @@ from app import (
     persona,
     telemetry,
     ui_theme,
+    user_profiles,
 )
 from app import config as config_module
 from app.camera_service import (
@@ -300,11 +301,74 @@ class UiBridge:
     def _character_payload(self, config=None):
         if config is None:
             config = config_module.read_config_file() or {}
-        character = characters.public_item(
-            persona.normalize_config(config)["character"]
-        )
+        normalized = persona.normalize_config(config)
+        character = characters.public_item(normalized["character"])
+        # В HUD и звонке обращение должно совпадать с профилем пользователя,
+        # а не с дефолтным обращением персонажа.
+        character["address"] = normalized["address"]
         self._character_cache = character
         return character
+
+    def _user_profile_payload(self, config=None):
+        if config is None:
+            config = config_module.read_config_file() or {}
+        config = config if isinstance(config, dict) else {}
+        profiles = user_profiles.get_user_profiles(config)
+        active_id = user_profiles.get_active_profile_id(config)
+        if not profiles:
+            profiles = {
+                user_profiles.DEFAULT_PROFILE_ID:
+                    user_profiles.normalize_profile(
+                        {}, user_profiles.DEFAULT_PROFILE_ID
+                    )
+            }
+        normalized = persona.normalize_config(config)
+        fallback_address = characters.public_item(
+            normalized["character"]
+        )["address"]
+
+        llm_config = config_module.get_llm_config(config)
+        groq_config = config_module.get_groq_config(config)
+        deepseek_fallback = (
+            str(llm_config.get("api_key") or "")
+            if llm_config.get("provider") == "deepseek"
+            else ""
+        )
+        groq_fallback = str(groq_config.get("api_key") or "")
+
+        items = []
+        for profile_id in sorted(profiles):
+            profile = profiles[profile_id]
+            resolved_keys = None
+            if profile_id == active_id:
+                resolved_keys = {
+                    "deepseek": (
+                        profile["api_keys"].get("deepseek")
+                        or deepseek_fallback
+                    ),
+                    "groq": (
+                        profile["api_keys"].get("groq")
+                        or groq_fallback
+                    ),
+                }
+            items.append(
+                user_profiles.public_profile(
+                    profile,
+                    fallback_address=fallback_address,
+                    resolved_keys=resolved_keys,
+                )
+            )
+        active = next(
+            (item for item in items if item["id"] == active_id),
+            items[0],
+        )
+        return {
+            "active": active_id,
+            "profile": active,
+            "profiles": items,
+            "onboarding_required": user_profiles.onboarding_required(config),
+            "address_by_gender": dict(user_profiles.AUTO_ADDRESS),
+        }
 
     def _cached_character(self):
         if self._character_cache is None:
@@ -341,6 +405,7 @@ class UiBridge:
                     "active": config_module.get_active_profile(config),
                     "names": config_module.profile_names(config),
                 },
+                "user_profile": self._user_profile_payload(config),
                 "performance": performance.bootstrap_payload(),
             }
         )
@@ -730,6 +795,102 @@ class UiBridge:
             "character": character,
             "message": f"Персонаж: {character['name']}.",
         }
+
+    # ------------------------------------------------------------------
+    # Профили пользователей и первичная настройка
+    # ------------------------------------------------------------------
+
+    def _profile_update_result(self, config, message):
+        data = self._user_profile_payload(config)
+        data["message"] = message
+        data["character"] = self._character_payload(config)
+        return data
+
+    def get_user_profiles(self):
+        return self._user_profile_payload(
+            config_module.read_config_file() or {}
+        )
+
+    def save_user_profile(self, payload):
+        if not isinstance(payload, dict):
+            raise ValueError("Некорректные данные профиля.")
+        config = config_module.read_config_file()
+        if not config:
+            raise ValueError("Не удалось прочитать config.")
+        create_new = bool(
+            payload.get("new_profile") or payload.get("create_new")
+        )
+        profile_id = payload.get("profile_id") or payload.get("id")
+        user_profiles.save_profile(
+            config,
+            payload,
+            profile_id=profile_id,
+            create_new=create_new,
+            complete=bool(payload.get("complete", False)),
+            activate=True,
+        )
+        config_module.save_config(config)
+        characters.notify(config)
+        publish_ui_event("profile", "Профиль пользователя сохранён.")
+        return self._profile_update_result(
+            config, "Профиль пользователя сохранён."
+        )
+
+    def set_user_profile(self, payload):
+        if not isinstance(payload, dict):
+            raise ValueError("Некорректные данные профиля.")
+        profile_id = str(
+            payload.get("profile_id")
+            or payload.get("id")
+            or payload.get("name")
+            or ""
+        ).strip()
+        if not profile_id:
+            raise ValueError("Не указан профиль пользователя.")
+        config = config_module.read_config_file()
+        if not config:
+            raise ValueError("Не удалось прочитать config.")
+        profile = user_profiles.set_active_profile(config, profile_id)
+        config_module.save_config(config)
+        characters.notify(config)
+        publish_ui_event("profile", "Профиль пользователя переключён.")
+        return self._profile_update_result(
+            config,
+            f"Активный профиль: {profile['title'] or profile['id']}.",
+        )
+
+    def delete_user_profile(self, payload):
+        if not isinstance(payload, dict):
+            payload = {}
+        config = config_module.read_config_file()
+        if not config:
+            raise ValueError("Не удалось прочитать config.")
+        profile_id = str(
+            payload.get("profile_id")
+            or payload.get("id")
+            or user_profiles.get_active_profile_id(config)
+        ).strip()
+        user_profiles.delete_profile(config, profile_id)
+        config_module.save_config(config)
+        characters.notify(config)
+        publish_ui_event("profile", "Профиль пользователя удалён.")
+        return self._profile_update_result(
+            config, "Профиль пользователя удалён."
+        )
+
+    def complete_onboarding(self, payload):
+        if not isinstance(payload, dict):
+            payload = {}
+        config = config_module.read_config_file()
+        if not config:
+            raise ValueError("Не удалось прочитать config.")
+        user_profiles.complete_onboarding(config, payload)
+        config_module.save_config(config)
+        characters.notify(config)
+        publish_ui_event("profile", "Профиль пользователя настроен.")
+        return self._profile_update_result(
+            config, "Настройка завершена. Добро пожаловать!"
+        )
 
     # ------------------------------------------------------------------
     # Звонки-уведомления
@@ -1209,6 +1370,15 @@ class UiBridge:
             "set_language": lambda: self.set_language(payload),
             "get_characters": lambda: self.get_characters(),
             "set_character": lambda: self.set_character(payload),
+            "get_user_profiles": lambda: self.get_user_profiles(),
+            "save_user_profile": lambda: self.save_user_profile(payload),
+            "set_user_profile": lambda: self.set_user_profile(payload),
+            "delete_user_profile": lambda: self.delete_user_profile(
+                payload
+            ),
+            "complete_onboarding": lambda: self.complete_onboarding(
+                payload
+            ),
             "get_call_settings": lambda: self.get_call_settings(),
             "save_call_settings": lambda: self.save_call_settings(payload),
             "test_call": lambda: self.test_call(payload),

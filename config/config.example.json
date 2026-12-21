@@ -3,6 +3,8 @@
     "language": "ru",
     "active_profile": "default",
     "profiles": {},
+    "active_user_profile": "default",
+    "user_profiles": {},
     "plugins": {
         "enabled": true,
         "dir": "",

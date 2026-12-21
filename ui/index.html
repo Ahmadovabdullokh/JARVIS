@@ -75,6 +75,7 @@
   <link rel="stylesheet" href="css/components.css?v=20261220a">
   <link rel="stylesheet" href="css/pages.css?v=20261220a">
   <link rel="stylesheet" href="css/call.css?v=20261220b">
+  <link rel="stylesheet" href="css/onboarding.css?v=20261221a">
 </head>
 <body>
   <div class="boot-splash" id="boot-splash">
@@ -517,7 +518,7 @@
             <div>
               <span class="eyebrow">КОНФИГУРАЦИЯ ЯДРА</span>
               <h1>Настройки</h1>
-              <p>Изменения применяются после перезапуска JARVIS.</p>
+              <p>Настройки ядра применяются после перезапуска; профиль пользователя — сразу.</p>
             </div>
             <div class="page-head-actions">
               <button class="primary-button" id="settings-save">Сохранить</button>
@@ -525,6 +526,66 @@
           </div>
 
           <div class="settings-grid">
+            <div class="settings-card profile-card" id="user-profile-card">
+              <h2>Профиль пользователя</h2>
+              <p class="camera-hint">Обращение, пол и пожелания учитываются агентами сразу. API-ключи хранятся локально и не показываются на телефоне.</p>
+              <label class="field">
+                <span>Активный профиль</span>
+                <select id="set-user-profile" class="select"></select>
+              </label>
+              <label class="field">
+                <span>Название профиля</span>
+                <input id="set-user-title" class="input" type="text" maxlength="80" placeholder="Например: Основной">
+              </label>
+              <label class="field">
+                <span>Как вас зовут</span>
+                <input id="set-user-name" class="input" type="text" maxlength="80" placeholder="Имя">
+              </label>
+              <label class="field">
+                <span>Пол</span>
+                <select id="set-user-gender" class="select">
+                  <option value="unspecified">Не указывать</option>
+                  <option value="male">Мужской</option>
+                  <option value="female">Женский</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Обращение к вам</span>
+                <input id="set-user-address" class="input" type="text" maxlength="40" placeholder="Авто: сэр / госпожа">
+              </label>
+              <p class="camera-hint" id="set-user-address-hint"></p>
+              <label class="field">
+                <span>Стиль общения</span>
+                <select id="set-user-style" class="select">
+                  <option value="auto">Как у персонажа</option>
+                  <option value="concise">Коротко и по делу</option>
+                  <option value="detailed">Подробно</option>
+                  <option value="friendly">Тепло и дружелюбно</option>
+                  <option value="formal">Официально</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Пожелания</span>
+                <textarea id="set-user-prefs" class="input" rows="3" maxlength="800" placeholder="Тон, темы, чего избегать…"></textarea>
+              </label>
+              <label class="field">
+                <span>DeepSeek API key</span>
+                <input id="set-user-deepseek" class="input" type="password" autocomplete="new-password" placeholder="Оставить как есть">
+              </label>
+              <p class="camera-hint" id="set-user-deepseek-status"></p>
+              <label class="field">
+                <span>Groq API key</span>
+                <input id="set-user-groq" class="input" type="password" autocomplete="new-password" placeholder="Оставить как есть">
+              </label>
+              <p class="camera-hint" id="set-user-groq-status"></p>
+              <div class="camera-actions profile-actions">
+                <button class="primary-button" id="set-user-save" type="button">Сохранить профиль</button>
+                <button class="ghost-button" id="profile-new" type="button">Новый профиль</button>
+                <button class="ghost-button" id="profile-onboarding" type="button">Мастер настройки</button>
+                <button class="ghost-button" id="profile-delete" type="button">Удалить профиль</button>
+              </div>
+            </div>
+
             <div class="settings-card">
               <h2>Поведение</h2>
               <label class="field">
@@ -709,6 +770,94 @@
     </div>
   </div>
 
+  <div class="onboarding hidden" id="onboarding" role="dialog" aria-modal="true" aria-label="Первичная настройка JARVIS">
+    <div class="onboarding-card">
+      <div class="onboarding-head">
+        <span class="onboarding-eyebrow">ПЕРВЫЙ ЗАПУСК · ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ</span>
+        <h1>Добро пожаловать в <span data-char-field="brand">J.A.R.V.I.S.</span></h1>
+        <p>Настроим приложение под вас: как к вам обращаться, пожелания к общению и API-ключи. Всё можно изменить позже в настройках.</p>
+        <div class="onboarding-steps">
+          <span><b>1</b> Профиль и обращение</span>
+          <span><b>2</b> Пожелания и стиль</span>
+          <span><b>3</b> API-ключи</span>
+        </div>
+      </div>
+
+      <div class="onboarding-body">
+        <section class="onboarding-section">
+          <h2>Профиль пользователя</h2>
+          <label class="field">
+            <span>Название профиля</span>
+            <input id="onboard-title" class="input" type="text" maxlength="80" placeholder="Например: Основной">
+          </label>
+          <label class="field">
+            <span>Как вас зовут</span>
+            <input id="onboard-name" class="input" type="text" maxlength="80" placeholder="Имя (необязательно)">
+          </label>
+          <div class="onboarding-row">
+            <label class="field">
+              <span>Пол пользователя</span>
+              <select id="onboard-gender" class="select">
+                <option value="unspecified">Не указывать</option>
+                <option value="male">Мужской</option>
+                <option value="female">Женский</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Как к вам обращаться</span>
+              <input id="onboard-address" class="input" type="text" maxlength="40" placeholder="Авто: сэр / госпожа">
+            </label>
+          </div>
+          <p class="onboarding-hint" id="onboard-address-hint">Оставьте поле пустым — подберём обращение по полу.</p>
+        </section>
+
+        <section class="onboarding-section">
+          <h2>Пожелания к общению</h2>
+          <label class="field">
+            <span>Стиль общения</span>
+            <select id="onboard-style" class="select">
+              <option value="auto">Как у персонажа</option>
+              <option value="concise">Коротко и по делу</option>
+              <option value="detailed">Подробно</option>
+              <option value="friendly">Тепло и дружелюбно</option>
+              <option value="formal">Официально</option>
+            </select>
+          </label>
+          <label class="field onboarding-field-wide">
+            <span>Пожелания пользователя</span>
+            <textarea id="onboard-prefs" class="input" rows="4" maxlength="800" placeholder="Например: обращайся на «ты», говори кратко, не используй лишние формальности…"></textarea>
+          </label>
+        </section>
+
+        <section class="onboarding-section">
+          <h2>API-ключи пользователя</h2>
+          <p class="onboarding-hint">DeepSeek — чат, задачи и код-агент. Groq — голосовой ввод, звонки и зрение. Ключи хранятся локально в config.json и не отправляются на телефон.</p>
+          <div class="onboarding-row">
+            <label class="field">
+              <span>DeepSeek API key</span>
+              <input id="onboard-deepseek" class="input" type="password" autocomplete="new-password" placeholder="sk-…">
+            </label>
+            <label class="field">
+              <span>Groq API key</span>
+              <input id="onboard-groq" class="input" type="password" autocomplete="new-password" placeholder="gsk_…">
+            </label>
+          </div>
+          <p class="onboarding-key-status" id="onboard-deepseek-status"></p>
+          <p class="onboarding-key-status" id="onboard-groq-status"></p>
+          <p class="onboarding-hint">Если оставить поле пустым, уже сохранённый ключ не изменится.</p>
+        </section>
+      </div>
+
+      <div class="onboarding-foot">
+        <span class="onboarding-foot-hint" id="onboarding-hint"></span>
+        <div class="onboarding-actions">
+          <button class="ghost-button" id="onboarding-cancel" type="button" hidden>Отмена</button>
+          <button class="primary-button" id="onboarding-finish" type="button">Начать работу</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="toasts" id="toasts"></div>
 
   <script src="js/api.js?v=20261220b"></script>
@@ -716,7 +865,7 @@
   <script src="js/theme.js?v=20261220b"></script>
   <script src="js/reactor.js?v=20261220b"></script>
   <script src="js/call.js?v=20261220b"></script>
-  <script src="js/app.js?v=20261220b"></script>
+  <script src="js/app.js?v=20261221a"></script>
   <script>
     setTimeout(function () {
       try {

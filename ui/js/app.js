@@ -75,6 +75,10 @@
     toolFeed: [],
     settings: {},
     callSettings: null,
+    userProfile: null,
+    onboardingRequired: false,
+    onboardingMode: "",
+    onboardingBusy: false,
     characterId: "",
     timeGreeting: "",
     mode: "tasks",
@@ -207,6 +211,38 @@
     agentTools: byId("agent-tools"),
     agentLast: byId("agent-last"),
     settingsSave: byId("settings-save"),
+    userProfileCard: byId("user-profile-card"),
+    setUserProfile: byId("set-user-profile"),
+    setUserTitle: byId("set-user-title"),
+    setUserName: byId("set-user-name"),
+    setUserGender: byId("set-user-gender"),
+    setUserAddress: byId("set-user-address"),
+    setUserAddressHint: byId("set-user-address-hint"),
+    setUserStyle: byId("set-user-style"),
+    setUserPrefs: byId("set-user-prefs"),
+    setUserDeepseek: byId("set-user-deepseek"),
+    setUserGroq: byId("set-user-groq"),
+    setUserDeepseekStatus: byId("set-user-deepseek-status"),
+    setUserGroqStatus: byId("set-user-groq-status"),
+    setUserSave: byId("set-user-save"),
+    profileNew: byId("profile-new"),
+    profileOnboarding: byId("profile-onboarding"),
+    profileDelete: byId("profile-delete"),
+    onboarding: byId("onboarding"),
+    onboardTitle: byId("onboard-title"),
+    onboardName: byId("onboard-name"),
+    onboardGender: byId("onboard-gender"),
+    onboardAddress: byId("onboard-address"),
+    onboardAddressHint: byId("onboard-address-hint"),
+    onboardStyle: byId("onboard-style"),
+    onboardPrefs: byId("onboard-prefs"),
+    onboardDeepseek: byId("onboard-deepseek"),
+    onboardGroq: byId("onboard-groq"),
+    onboardDeepseekStatus: byId("onboard-deepseek-status"),
+    onboardGroqStatus: byId("onboard-groq-status"),
+    onboardingHint: byId("onboarding-hint"),
+    onboardingCancel: byId("onboarding-cancel"),
+    onboardingFinish: byId("onboarding-finish"),
     setAutonomy: byId("set-autonomy"),
     setChatMode: byId("set-chat-mode"),
     setCharacter: byId("set-character"),
@@ -324,6 +360,7 @@
         applyBootstrap(data || {});
         setConnected(true);
         hideBootSplash();
+        maybeShowOnboarding();
         if (!state.polling) {
           state.polling = true;
           poll();
@@ -373,6 +410,372 @@
     return 150;
   }
 
+  const USER_GENDER_AUTO_ADDRESS = {
+    male: "сэр",
+    female: "госпожа",
+    unspecified: "",
+  };
+
+  function isRemoteUi() {
+    return /^https?:$/.test(window.location.protocol);
+  }
+
+  function activeUserProfile() {
+    const data = state.userProfile || {};
+    const profiles = Array.isArray(data.profiles) ? data.profiles : [];
+    if (data.profile && data.profile.id) {
+      const matched = profiles.find(function (item) {
+        return item.id === data.profile.id;
+      });
+      return matched || data.profile;
+    }
+    return profiles.find(function (item) {
+      return item.id === data.active;
+    }) || profiles[0] || null;
+  }
+
+  function profileAutoAddress(gender) {
+    return USER_GENDER_AUTO_ADDRESS[gender] || "";
+  }
+
+  function setKeyStatusLine(element, info) {
+    if (!element) return;
+    const configured = Boolean(info && info.configured);
+    element.classList.toggle("ok", configured);
+    if (configured) {
+      element.textContent = "Ключ сохранён: " +
+        ((info && info.masked) || "••••") +
+        " — оставьте поле пустым, чтобы не менять.";
+    } else {
+      element.textContent = "Ключ не задан — можно ввести здесь.";
+    }
+  }
+
+  function updateAddressHint(hint, input, gender) {
+    if (!hint) return;
+    const value = input ? String(input.value || "").trim() : "";
+    if (value) {
+      hint.textContent = "Обращение к пользователю: «" + value + "».";
+      return;
+    }
+    if (gender === "male") {
+      hint.textContent = "Автоматически по полу: «сэр».";
+    } else if (gender === "female") {
+      hint.textContent = "Автоматически по полу: «госпожа».";
+    } else {
+      hint.textContent = "Автоматически: обращение персонажа по умолчанию.";
+    }
+  }
+
+  function renderUserProfileSettings() {
+    if (!els.userProfileCard) return;
+    if (isRemoteUi()) {
+      els.userProfileCard.classList.add("hidden");
+      return;
+    }
+    els.userProfileCard.classList.remove("hidden");
+    const data = state.userProfile || {};
+    const profiles = Array.isArray(data.profiles) ? data.profiles : [];
+    if (els.setUserProfile) {
+      els.setUserProfile.innerHTML = "";
+      profiles.forEach(function (item) {
+        const option = document.createElement("option");
+        option.value = item.id;
+        option.textContent = item.title || item.id;
+        els.setUserProfile.appendChild(option);
+      });
+      els.setUserProfile.value = data.active || "";
+    }
+    const profile = activeUserProfile() || {};
+    if (els.setUserTitle) els.setUserTitle.value = profile.title || "";
+    if (els.setUserName) els.setUserName.value = profile.user_name || "";
+    if (els.setUserGender) {
+      els.setUserGender.value = profile.gender || "unspecified";
+    }
+    if (els.setUserAddress) els.setUserAddress.value = profile.address || "";
+    if (els.setUserStyle) els.setUserStyle.value = profile.style || "auto";
+    if (els.setUserPrefs) els.setUserPrefs.value = profile.preferences || "";
+    if (els.setUserDeepseek) els.setUserDeepseek.value = "";
+    if (els.setUserGroq) els.setUserGroq.value = "";
+    const keys = (profile && profile.api_keys) || {};
+    setKeyStatusLine(els.setUserDeepseekStatus, keys.deepseek);
+    setKeyStatusLine(els.setUserGroqStatus, keys.groq);
+    if (els.setUserGender) {
+      const gender = els.setUserGender.value || "unspecified";
+      if (els.setUserAddress) {
+        const auto = profileAutoAddress(gender);
+        els.setUserAddress.placeholder = auto
+          ? "Авто: " + auto
+          : "Авто: по умолчанию";
+      }
+      updateAddressHint(
+        els.setUserAddressHint,
+        els.setUserAddress,
+        gender
+      );
+    }
+  }
+
+  function applyUserProfileResult(data) {
+    if (!data || typeof data !== "object") return;
+    state.userProfile = {
+      active: data.active,
+      profile: data.profile,
+      profiles: Array.isArray(data.profiles) ? data.profiles : [],
+      onboarding_required: Boolean(data.onboarding_required),
+      address_by_gender: data.address_by_gender || {},
+    };
+    state.onboardingRequired = Boolean(data.onboarding_required);
+    renderUserProfileSettings();
+  }
+
+  async function loadUserProfiles() {
+    if (isRemoteUi()) return;
+    try {
+      const data = await Api.rpc("get_user_profiles");
+      applyUserProfileResult(data);
+    } catch (error) {
+      /* профили недоступны — не мешаем работе интерфейса */
+    }
+  }
+
+  function setOnboardingStatus(profile) {
+    const keys = (profile && profile.api_keys) || {};
+    setKeyStatusLine(els.onboardDeepseekStatus, keys.deepseek);
+    setKeyStatusLine(els.onboardGroqStatus, keys.groq);
+  }
+
+  function updateOnboardAddressHint() {
+    if (!els.onboardGender) return;
+    const gender = els.onboardGender.value || "unspecified";
+    if (els.onboardAddress) {
+      const auto = profileAutoAddress(gender);
+      els.onboardAddress.placeholder = auto
+        ? "Авто: " + auto
+        : "Авто: по умолчанию";
+    }
+    updateAddressHint(els.onboardAddressHint, els.onboardAddress, gender);
+  }
+
+  function openOnboarding(options) {
+    if (!els.onboarding) return;
+    const opts = options || {};
+    state.onboardingMode = opts.mode || "required";
+    const required = state.onboardingMode === "required";
+    const creating = state.onboardingMode === "new";
+    const profile = creating
+      ? {}
+      : (opts.profile || activeUserProfile() || {});
+    if (els.onboardTitle) {
+      els.onboardTitle.value = creating ? "" : (profile.title || "");
+    }
+    if (els.onboardName) {
+      els.onboardName.value = creating ? "" : (profile.user_name || "");
+    }
+    if (els.onboardGender) {
+      els.onboardGender.value = creating
+        ? "unspecified"
+        : (profile.gender || "unspecified");
+    }
+    if (els.onboardAddress) {
+      els.onboardAddress.value = creating ? "" : (profile.address || "");
+    }
+    if (els.onboardStyle) {
+      els.onboardStyle.value = creating ? "auto" : (profile.style || "auto");
+    }
+    if (els.onboardPrefs) {
+      els.onboardPrefs.value = creating ? "" : (profile.preferences || "");
+    }
+    if (els.onboardDeepseek) els.onboardDeepseek.value = "";
+    if (els.onboardGroq) els.onboardGroq.value = "";
+    setOnboardingStatus(creating ? null : profile);
+    updateOnboardAddressHint();
+    if (els.onboardingCancel) els.onboardingCancel.hidden = required;
+    if (els.onboardingFinish) {
+      els.onboardingFinish.disabled = false;
+      els.onboardingFinish.textContent = creating
+        ? "Создать профиль"
+        : (required ? "Начать работу" : "Сохранить профиль");
+    }
+    if (els.onboardingHint) {
+      els.onboardingHint.textContent = required
+        ? "Поля необязательны — можно заполнить позже в настройках."
+        : "";
+    }
+    els.onboarding.classList.remove("hidden");
+    setTimeout(function () {
+      const target = required || creating
+        ? els.onboardName
+        : els.onboardTitle;
+      if (target && target.focus) target.focus();
+    }, 60);
+  }
+
+  function closeOnboarding() {
+    if (!els.onboarding) return;
+    if (state.onboardingMode === "required") return;
+    els.onboarding.classList.add("hidden");
+    state.onboardingMode = "";
+    if (els.onboardDeepseek) els.onboardDeepseek.value = "";
+    if (els.onboardGroq) els.onboardGroq.value = "";
+  }
+
+  function maybeShowOnboarding() {
+    if (isRemoteUi()) return;
+    if (state.onboardingRequired) {
+      openOnboarding({ mode: "required" });
+    }
+  }
+
+  function collectOnboardingPayload() {
+    const payload = {
+      title: els.onboardTitle ? els.onboardTitle.value.trim() : "",
+      user_name: els.onboardName ? els.onboardName.value.trim() : "",
+      gender: els.onboardGender ? els.onboardGender.value : "unspecified",
+      address: els.onboardAddress
+        ? els.onboardAddress.value.trim()
+        : "",
+      style: els.onboardStyle ? els.onboardStyle.value : "auto",
+      preferences: els.onboardPrefs
+        ? els.onboardPrefs.value.trim()
+        : "",
+    };
+    const deepseek = els.onboardDeepseek
+      ? els.onboardDeepseek.value.trim()
+      : "";
+    const groq = els.onboardGroq ? els.onboardGroq.value.trim() : "";
+    if (deepseek) payload.deepseek_api_key = deepseek;
+    if (groq) payload.groq_api_key = groq;
+    if (state.onboardingMode === "new") payload.new_profile = true;
+    return payload;
+  }
+
+  async function finishOnboarding() {
+    if (state.onboardingBusy) return;
+    state.onboardingBusy = true;
+    if (els.onboardingFinish) {
+      els.onboardingFinish.disabled = true;
+      els.onboardingFinish.textContent = "Сохранение…";
+    }
+    if (els.onboardingHint) els.onboardingHint.textContent = "";
+    try {
+      const data = await Api.rpc(
+        "complete_onboarding",
+        collectOnboardingPayload()
+      );
+      applyUserProfileResult(data);
+      if (data && data.character) applyCharacter(data.character);
+      state.onboardingMode = "";
+      if (els.onboarding) els.onboarding.classList.add("hidden");
+      if (els.onboardDeepseek) els.onboardDeepseek.value = "";
+      if (els.onboardGroq) els.onboardGroq.value = "";
+      toast((data && data.message) || "Профиль сохранён.", "success");
+    } catch (error) {
+      const message =
+        (error && error.message) || "Не удалось сохранить профиль.";
+      if (els.onboardingHint) els.onboardingHint.textContent = message;
+      toast(message, "error");
+    } finally {
+      state.onboardingBusy = false;
+      if (els.onboardingFinish) {
+        els.onboardingFinish.disabled = false;
+        els.onboardingFinish.textContent = state.onboardingMode === "new"
+          ? "Создать профиль"
+          : (state.onboardingMode === "required"
+            ? "Начать работу"
+            : "Сохранить профиль");
+      }
+    }
+  }
+
+  function collectUserProfilePayload() {
+    const profile = activeUserProfile() || {};
+    const data = state.userProfile || {};
+    const payload = {
+      profile_id: data.active || profile.id || "default",
+      title: els.setUserTitle ? els.setUserTitle.value.trim() : "",
+      user_name: els.setUserName ? els.setUserName.value.trim() : "",
+      gender: els.setUserGender
+        ? els.setUserGender.value
+        : "unspecified",
+      address: els.setUserAddress
+        ? els.setUserAddress.value.trim()
+        : "",
+      style: els.setUserStyle ? els.setUserStyle.value : "auto",
+      preferences: els.setUserPrefs
+        ? els.setUserPrefs.value.trim()
+        : "",
+    };
+    const deepseek = els.setUserDeepseek
+      ? els.setUserDeepseek.value.trim()
+      : "";
+    const groq = els.setUserGroq ? els.setUserGroq.value.trim() : "";
+    if (deepseek) payload.deepseek_api_key = deepseek;
+    if (groq) payload.groq_api_key = groq;
+    return payload;
+  }
+
+  async function saveUserProfile() {
+    if (!els.setUserSave) return;
+    const button = els.setUserSave;
+    button.disabled = true;
+    button.textContent = "Сохранение…";
+    try {
+      const data = await Api.rpc(
+        "save_user_profile",
+        collectUserProfilePayload()
+      );
+      applyUserProfileResult(data);
+      if (data && data.character) applyCharacter(data.character);
+      toast((data && data.message) || "Профиль сохранён.", "success");
+    } catch (error) {
+      toast(error.message || "Не удалось сохранить профиль.", "error");
+    } finally {
+      button.disabled = false;
+      button.textContent = "Сохранить профиль";
+    }
+  }
+
+  async function switchUserProfile() {
+    if (!els.setUserProfile) return;
+    const profileId = els.setUserProfile.value;
+    if (!profileId) return;
+    try {
+      const data = await Api.rpc("set_user_profile", {
+        profile_id: profileId,
+      });
+      applyUserProfileResult(data);
+      if (data && data.character) applyCharacter(data.character);
+      toast((data && data.message) || "Профиль переключён.", "success");
+    } catch (error) {
+      renderUserProfileSettings();
+      toast(error.message || "Не удалось переключить профиль.", "error");
+    }
+  }
+
+  async function deleteUserProfile() {
+    if (!els.profileDelete) return;
+    const data = state.userProfile || {};
+    const profile = activeUserProfile() || {};
+    const profileId = data.active || profile.id || "";
+    if (!profileId) return;
+    const title = profile.title || profileId;
+    if (!window.confirm("Удалить профиль «" + title + "»?")) return;
+    els.profileDelete.disabled = true;
+    try {
+      const result = await Api.rpc("delete_user_profile", {
+        profile_id: profileId,
+      });
+      applyUserProfileResult(result);
+      if (result && result.character) applyCharacter(result.character);
+      toast((result && result.message) || "Профиль удалён.", "success");
+    } catch (error) {
+      toast(error.message || "Не удалось удалить профиль.", "error");
+    } finally {
+      els.profileDelete.disabled = false;
+    }
+  }
+
   function applyCharacter(character) {
     if (!character || !character.id) return;
     if (window.JarvisTheme) {
@@ -419,6 +822,14 @@
     state.settings = data.settings && typeof data.settings === "object"
       ? data.settings
       : {};
+    if (data.user_profile && typeof data.user_profile === "object") {
+      state.userProfile = data.user_profile;
+      state.onboardingRequired = Boolean(
+        data.user_profile.onboarding_required
+      );
+    } else {
+      state.onboardingRequired = false;
+    }
     if (data.call_settings && typeof data.call_settings === "object") {
       state.callSettings = data.call_settings;
     }
@@ -445,6 +856,7 @@
     renderAgent();
     renderJournal();
     renderSettings();
+    renderUserProfileSettings();
     renderMicToggle();
     renderCamera();
     updateMic(state.mic);
@@ -721,6 +1133,9 @@
         break;
       case "call_ended":
         if (window.JarvisCall) window.JarvisCall.ended(payload);
+        break;
+      case "profile":
+        if (!isRemoteUi()) loadUserProfiles();
         break;
       default:
         appendJournal("system", type + ": " + stringify(payload));
@@ -3124,6 +3539,7 @@
     if (page === "camera") renderCamera();
     if (page === "settings") {
       renderSettings();
+      renderUserProfileSettings();
       loadScheduler();
     }
     if (page !== "camera") {
@@ -3402,6 +3818,71 @@
     els.journalDoctor.addEventListener("click", runDoctor);
     els.journalClear.addEventListener("click", clearJournal);
     els.settingsSave.addEventListener("click", saveSettings);
+    if (els.setUserSave) {
+      els.setUserSave.addEventListener("click", saveUserProfile);
+      if (els.profileNew) {
+        els.profileNew.addEventListener("click", function () {
+          openOnboarding({ mode: "new" });
+        });
+      }
+      if (els.profileOnboarding) {
+        els.profileOnboarding.addEventListener("click", function () {
+          openOnboarding({ mode: "edit" });
+        });
+      }
+      if (els.profileDelete) {
+        els.profileDelete.addEventListener("click", deleteUserProfile);
+      }
+      if (els.setUserProfile) {
+        els.setUserProfile.addEventListener(
+          "change",
+          switchUserProfile
+        );
+      }
+      if (els.setUserGender) {
+        els.setUserGender.addEventListener("change", function () {
+          const gender = els.setUserGender.value || "unspecified";
+          if (els.setUserAddress) {
+            const auto = profileAutoAddress(gender);
+            els.setUserAddress.placeholder = auto
+              ? "Авто: " + auto
+              : "Авто: по умолчанию";
+          }
+          updateAddressHint(
+            els.setUserAddressHint,
+            els.setUserAddress,
+            gender
+          );
+        });
+      }
+      if (els.setUserAddress) {
+        els.setUserAddress.addEventListener("input", function () {
+          updateAddressHint(
+            els.setUserAddressHint,
+            els.setUserAddress,
+            els.setUserGender ? els.setUserGender.value : "unspecified"
+          );
+        });
+      }
+    }
+    if (els.onboardingFinish) {
+      els.onboardingFinish.addEventListener("click", finishOnboarding);
+      if (els.onboardingCancel) {
+        els.onboardingCancel.addEventListener("click", closeOnboarding);
+      }
+      if (els.onboardGender) {
+        els.onboardGender.addEventListener(
+          "change",
+          updateOnboardAddressHint
+        );
+      }
+      if (els.onboardAddress) {
+        els.onboardAddress.addEventListener(
+          "input",
+          updateOnboardAddressHint
+        );
+      }
+    }
     if (els.testCall) {
       els.testCall.addEventListener("click", testCallNow);
     }
@@ -3559,6 +4040,14 @@
         else openPalette();
         return;
       }
+      if (
+        event.key === "Escape" &&
+        state.onboardingMode &&
+        state.onboardingMode !== "required"
+      ) {
+        closeOnboarding();
+        return;
+      }
       if (event.key === "Escape" && state.paletteOpen) {
         closePalette();
         return;
@@ -3612,6 +4101,7 @@
     renderAgent();
     renderJournal();
     renderSettings();
+    renderUserProfileSettings();
     loadScheduler();
     renderCamera();
     window.requestAnimationFrame(drawCameraOverlay);

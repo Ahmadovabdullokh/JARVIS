@@ -373,6 +373,35 @@ WinForms, из-за чего импорт модуля падал. Патч об
 - Секреты вырезаются из логов/аргументов; `code_write` и `code_edit`
   блокируют вставку токенов.
 
+## Профили пользователей и первый запуск
+
+- `app/user_profiles.py` хранит профили в `config.json` (`user_profiles`,
+  `active_user_profile`): `user_name`, `gender` (`male`/`female`/`unspecified`),
+  `address` (пусто = авто по полу: «сэр»/«госпожа», иначе обращение
+  персонажа), `preferences`, `style` (`auto`/`concise`/`detailed`/
+  `friendly`/`formal`) и `api_keys` (`deepseek`, `groq`).
+- При первом запуске (активный профиль без `onboarding_completed`) HUD
+  открывает полноэкранный `#onboarding` (`ui/css/onboarding.css`,
+  `ui/js/app.js`): имя, пол, обращение, пожелания, стиль и API-ключи.
+  В настройках есть карточка «Профиль пользователя» с переключением,
+  созданием, удалением и мастером настройки.
+- RPC (`app/ui_bridge.py`, все в `LOCAL_ONLY_METHODS`):
+  `get_user_profiles`, `save_user_profile`, `set_user_profile`,
+  `delete_user_profile`, `complete_onboarding`. В bootstrap/ответах ключи
+  только в виде `{configured, masked}`, сырые значения в UI/на телефон
+  не уходят. Пустое поле ключа при сохранении не затирает старый ключ.
+- `persona.normalize_config` подмешивает активный профиль: `address`
+  (приоритетнее дефолта персонажа) и `user_name/user_gender/
+  user_preferences/user_style`. `persona.build_user_section` добавляет
+  в системный и звонковый промпт обращение, имя, род пользователя,
+  пожелания и стиль; локальные реплики/приветствия используют
+  подставленное обращение.
+- Ключи профиля имеют приоритет в `config.get_llm_config` и
+  `get_groq_config` (затем config/env/keyring). После сохранения профиля
+  `characters.notify(config)` обновляет на лету `persona_config`, TTS,
+  `LLMClient.reconfigure`, `VoiceListener.reconfigure` и `PCAgent.api_key`.
+  Тесты: `tests/test_user_profiles.py`.
+
 ## Плагины, i18n, профили и поиск
 
 - Плагины: `app/plugins.py` (`JarvisPlugin`, `PluginManager`), каталог

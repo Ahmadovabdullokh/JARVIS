@@ -241,6 +241,68 @@ class LLMClient:
                 limit=self.max_history,
             )
 
+    def reconfigure(
+        self,
+        *,
+        api_key=None,
+        provider=None,
+        model=None,
+        base_url=None,
+        fallback_base_url=None,
+        fallback_model=None,
+        fallback_api_key=None,
+        enabled=None,
+        request_timeout=None,
+    ):
+        """Применяет новые ключи/провайдера без перезапуска JARVIS."""
+
+        if provider is not None:
+            normalized = str(provider or "deepseek").strip().lower()
+            normalized = PROVIDER_ALIASES.get(normalized, normalized)
+        else:
+            normalized = self.provider
+        defaults = PROVIDER_DEFAULTS.get(
+            normalized, PROVIDER_DEFAULTS["deepseek"]
+        )
+        explicit_base = (
+            str(base_url or "").strip()
+            if base_url is not None
+            else ""
+        )
+        self.provider = normalized
+        self.label = normalized.upper()
+        self.api_url = explicit_base or defaults["api_url"]
+        if model is not None:
+            self.model = str(model or defaults["model"]).strip()
+        self.allow_without_key = normalized == "ollama" or bool(explicit_base)
+        if api_key is not None:
+            self.api_key = str(api_key or "").strip()
+        if fallback_base_url is not None:
+            self.fallback_api_url = str(fallback_base_url or "").strip()
+        if fallback_model is not None:
+            self.fallback_model = str(fallback_model or "").strip()
+        if fallback_api_key is not None:
+            self.fallback_api_key = str(
+                fallback_api_key or self.api_key
+            ).strip()
+        elif api_key is not None and not self.fallback_api_url:
+            self.fallback_api_key = self.api_key
+        if request_timeout is not None:
+            self.request_timeout = max(10, int(request_timeout or 180))
+        if enabled is not None:
+            self.use_llm = bool(enabled) and (
+                bool(self.api_key) or self.allow_without_key
+            )
+        self.last_error = ""
+        self.retry_after = 0.0
+        self.primary_auth_failed = False
+        self.fallback_notice_shown = False
+        self._circuit = {
+            "primary": {"fails": 0, "open_until": 0.0},
+            "fallback": {"fails": 0, "open_until": 0.0},
+        }
+        return self
+
     def _emit(self, event, **payload):
         if self.on_event is None:
             return

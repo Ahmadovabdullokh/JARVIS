@@ -1325,6 +1325,38 @@ def run_assistant(
             gender=character_tts["gender"],
             fallback_voices=character_tts["fallback_voices"],
         )
+        # Профиль пользователя может менять API-ключи и пожелания —
+        # применяем их на лету, без перезапуска JARVIS.
+        try:
+            groq_config = get_groq_config(new_config)
+            llm_config = get_llm_config(new_config)
+            if hasattr(listener, "reconfigure"):
+                listener.reconfigure(
+                    api_key=groq_config["api_key"],
+                    model=groq_config["stt_model"],
+                )
+            if hasattr(llm, "reconfigure"):
+                llm.reconfigure(
+                    api_key=llm_config["api_key"],
+                    provider=llm_config["provider"],
+                    model=llm_config["model"],
+                    base_url=llm_config["base_url"],
+                    fallback_base_url=llm_config["fallback_base_url"],
+                    fallback_model=llm_config["fallback_model"],
+                    fallback_api_key=llm_config["fallback_api_key"],
+                    enabled=llm_config["enabled"],
+                    request_timeout=llm_config["request_timeout"],
+                )
+            if hasattr(pc_agent, "api_key"):
+                pc_agent.api_key = groq_config["api_key"]
+                pc_agent.vision_model = groq_config["vision_model"]
+            if isinstance(new_config, dict):
+                pc_agent.config = new_config
+        except Exception as error:
+            log.info(
+                "[JARVIS] Не удалось применить профиль пользователя: "
+                f"{type(error).__name__}: {error}"
+            )
 
     characters.subscribe(apply_character)
     log.info("[JARVIS] Ассистент запущен.")

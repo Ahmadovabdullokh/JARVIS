@@ -4,7 +4,7 @@
  * POST не кэшируются и не перехватываются.
  */
 
-var CACHE = "jarvis-shell-v8";
+var CACHE = "jarvis-shell-v9";
 var SHELL = [
   "./",
   "./index.html",

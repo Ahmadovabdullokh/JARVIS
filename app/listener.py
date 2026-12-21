@@ -33,6 +33,7 @@ class VoiceListener:
         local_compute_type="int8",
     ):
         self.local_model_name = str(local_model or "").strip()
+        self.api_key = str(api_key or "").strip()
         self.enabled = bool(api_key or self.local_model_name)
         # Временное выключение пользователем (шумная комната) не путать
         # с enabled — доступностью STT-бэкенда.
@@ -107,6 +108,29 @@ class VoiceListener:
             log.info("[GROQ] Клиент готов.")
         else:
             log.info("[STT] Используется только локальная модель.")
+
+    def reconfigure(self, api_key=None, model=None):
+        """Обновляет ключ/модель Groq без перезапуска приложения."""
+
+        if model is not None:
+            value = str(model or "").strip()
+            if value:
+                self.model = value
+        if api_key is not None:
+            value = str(api_key or "").strip()
+            if value != self.api_key:
+                self.api_key = value
+                self.client = None
+                if value:
+                    try:
+                        from groq import Groq
+
+                        self.client = Groq(api_key=value)
+                        log.info("[STT] Groq клиент обновлён.")
+                    except Exception as error:
+                        log.info(f"[STT] Groq недоступен: {error}")
+        self.enabled = self.client is not None or self.local_model is not None
+        return self.enabled
 
     # =====================================================
     # NUMPY -> WAV

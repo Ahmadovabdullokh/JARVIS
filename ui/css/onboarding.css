@@ -1,0 +1,299 @@
+/* Первичная настройка JARVIS: профиль пользователя, пожелания и API-ключи. */
+
+.onboarding {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  overflow-y: auto;
+  color: var(--text);
+  background:
+    radial-gradient(circle at 50% 18%, rgba(var(--accent-rgb), 0.24), transparent 46%),
+    radial-gradient(circle at 82% 88%, rgba(var(--gold-rgb), 0.12), transparent 42%),
+    linear-gradient(180deg, var(--bg) 0%, var(--bg-soft) 55%, var(--bg-deep) 100%);
+  animation: onboarding-fade-in 240ms ease-out;
+}
+
+.onboarding.hidden {
+  display: none;
+}
+
+.onboarding::before {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  content: "";
+  background:
+    repeating-linear-gradient(
+      0deg,
+      rgba(255, 255, 255, 0.015) 0,
+      rgba(255, 255, 255, 0.015) 1px,
+      transparent 1px,
+      transparent 4px
+    );
+  opacity: 0.45;
+}
+
+.onboarding-card {
+  position: relative;
+  width: min(980px, 94vw);
+  max-height: 94vh;
+  padding: 28px 30px 22px;
+  overflow-y: auto;
+  background:
+    radial-gradient(circle at 50% 0%, rgba(var(--accent-rgb), 0.16), transparent 52%),
+    linear-gradient(180deg, rgba(var(--panel-rgb), 0.96), rgba(var(--bg-rgb), 0.98));
+  border: 1px solid rgba(var(--gold-rgb), 0.32);
+  border-radius: 24px;
+  box-shadow:
+    0 30px 90px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(var(--gold-rgb), 0.18),
+    0 0 70px rgba(var(--accent-rgb), 0.14);
+}
+
+.onboarding-head {
+  margin-bottom: 20px;
+  text-align: center;
+}
+
+.onboarding-eyebrow {
+  color: var(--gold);
+  font-family: var(--font-display);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+}
+
+.onboarding-head h1 {
+  margin: 10px 0 8px;
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: clamp(22px, 3vw, 34px);
+  letter-spacing: 0.03em;
+}
+
+.onboarding-head h1 span {
+  color: var(--gold);
+  text-shadow: 0 0 24px rgba(var(--gold-rgb), 0.35);
+}
+
+.onboarding-head p {
+  max-width: 680px;
+  margin: 0 auto;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.onboarding-steps {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.onboarding-steps span {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  background: rgba(var(--gold-rgb), 0.05);
+  border: 1px solid rgba(var(--gold-rgb), 0.18);
+  border-radius: 999px;
+}
+
+.onboarding-steps b {
+  display: inline-grid;
+  width: 18px;
+  height: 18px;
+  place-items: center;
+  color: var(--ink-on-accent);
+  font-size: 9px;
+  background: linear-gradient(180deg, var(--gold-soft), var(--gold));
+  border-radius: 50%;
+}
+
+.onboarding-body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.onboarding-section {
+  padding: 16px;
+  background: linear-gradient(
+    180deg,
+    rgba(var(--panel-alt-rgb), 0.78),
+    rgba(var(--bg-soft-rgb), 0.82)
+  );
+  border-radius: 12px;
+  box-shadow:
+    inset 0 0 0 1px var(--border-soft),
+    inset 0 1px 0 rgba(var(--gold-rgb), 0.08);
+}
+
+.onboarding-section:last-child {
+  grid-column: 1 / -1;
+}
+
+.onboarding-section h2 {
+  margin: 0 0 12px;
+  color: var(--gold-soft);
+  font-family: var(--font-display);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.onboarding .field {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.onboarding .field > span {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.03em;
+}
+
+.onboarding .field .input,
+.onboarding .field .select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.onboarding textarea.input {
+  min-height: 88px;
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.onboarding-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.onboarding-hint {
+  margin: 4px 0 0;
+  color: var(--dim);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.onboarding-key-status {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
+}
+
+.onboarding-key-status.ok {
+  color: var(--success);
+}
+
+.onboarding-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.onboarding-foot-hint {
+  flex: 1 1 260px;
+  color: var(--warning);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.onboarding-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.onboarding-actions .primary-button {
+  min-width: 170px;
+}
+
+/* Карточка профиля в настройках */
+
+.profile-card .field {
+  align-items: flex-start;
+}
+
+.profile-card .field .input,
+.profile-card .field .select {
+  width: 200px;
+}
+
+.profile-card textarea.input {
+  min-height: 70px;
+  resize: vertical;
+}
+
+.profile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.profile-actions .primary-button,
+.profile-actions .ghost-button {
+  flex: 1 1 auto;
+}
+
+@keyframes onboarding-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 760px) {
+  .onboarding {
+    padding: 12px;
+    place-items: start center;
+  }
+
+  .onboarding-card {
+    padding: 20px 16px 16px;
+    border-radius: 18px;
+  }
+
+  .onboarding-body,
+  .onboarding-row {
+    grid-template-columns: 1fr;
+  }
+
+  .profile-card .field .input,
+  .profile-card .field .select {
+    width: 150px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .onboarding {
+    animation: none;
+  }
+}

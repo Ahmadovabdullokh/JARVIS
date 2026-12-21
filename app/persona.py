@@ -1,14 +1,31 @@
 import re
 from datetime import datetime
 
-from app import characters
+from app import characters, user_profiles
 
 DEFAULT_ADDRESS = "сэр"
 DEFAULT_NAME = "JARVIS"
 
+GENDER_INSTRUCTIONS = {
+    "male": (
+        "Пол пользователя: мужской. Если речь идёт о пользователе, "
+        "используй мужской род («готов», «рад», «уверен»)."
+    ),
+    "female": (
+        "Пол пользователя: женский. Если речь идёт о пользователе, "
+        "используй женский род («готова», «рада», «уверена»)."
+    ),
+    "unspecified": (
+        "Пол пользователя не указан. Не угадывай его и избегай форм, "
+        "зависящих от пола; используй нейтральные формулировки."
+    ),
+}
+
 
 SYSTEM_PROMPT_TEMPLATE = """
 {identity}
+
+{user_profile}
 
 ПРЕДСТАВЛЕНИЕ:
 - Твоё имя — {name}. Представляйся только этим именем и никогда не называй
@@ -103,6 +120,10 @@ def _persona_section(config):
             "humor",
             "verbosity",
             "language",
+            "user_name",
+            "user_gender",
+            "user_preferences",
+            "user_style",
         )
     ):
         return config, config
@@ -113,11 +134,11 @@ def normalize_config(config=None):
     config = config if isinstance(config, dict) else {}
     persona, source = _persona_section(config)
 
-    address = str(
+    base_address = str(
         persona.get("address")
         or source.get("address")
         or DEFAULT_ADDRESS
-    ).strip()
+    ).strip() or DEFAULT_ADDRESS
 
     character_id = characters.normalize_id(persona.get("character"))
     character = characters.get_character(character_id)
@@ -137,6 +158,46 @@ def normalize_config(config=None):
 
     name = raw_name or DEFAULT_NAME
 
+    full_config = isinstance(config.get("persona"), dict) or any(
+        key in config
+        for key in (
+            "user_profiles",
+            "active_user_profile",
+            "user",
+        )
+    )
+    if full_config:
+        profile = user_profiles.get_active_profile(config)
+        address = user_profiles.resolve_address(profile, base_address)
+        user_name = profile["user_name"]
+        user_gender = profile["gender"]
+        user_preferences = profile["preferences"]
+        user_style = profile["style"]
+    else:
+        address = base_address
+        flat_user = user_profiles.normalize_profile(
+            {
+                "user_name": (
+                    persona.get("user_name") or source.get("user_name")
+                ),
+                "gender": (
+                    persona.get("user_gender")
+                    or source.get("user_gender")
+                ),
+                "preferences": (
+                    persona.get("user_preferences")
+                    or source.get("user_preferences")
+                ),
+                "style": (
+                    persona.get("user_style") or source.get("user_style")
+                ),
+            }
+        )
+        user_name = flat_user["user_name"]
+        user_gender = flat_user["gender"]
+        user_preferences = flat_user["preferences"]
+        user_style = flat_user["style"]
+
     return {
         "character": character_id,
         "address": address or DEFAULT_ADDRESS,
@@ -144,6 +205,10 @@ def normalize_config(config=None):
         "humor": str(persona.get("humor", "subtle")),
         "verbosity": str(persona.get("verbosity", "concise")),
         "language": str(persona.get("language", "ru")),
+        "user_name": user_name,
+        "user_gender": user_gender,
+        "user_preferences": user_preferences,
+        "user_style": user_style,
     }
 
 
@@ -207,6 +272,36 @@ def mode_system_appendix(mode=None):
     return CHAT_MODE_APPENDIX.get(mode, "")
 
 
+def build_user_section(persona_config=None):
+    """Блок системного промпта о пользователе: обращение, пол, пожелания."""
+
+    config = normalize_config(persona_config)
+    lines = [
+        "ПОЛЬЗОВАТЕЛЬ:",
+        f"- Обращайся к пользователю: «{config['address']}».",
+    ]
+    if config.get("user_name"):
+        lines.append(f"- Имя пользователя: {config['user_name']}.")
+    gender = config.get("user_gender") or "unspecified"
+    lines.append(
+        "- "
+        + GENDER_INSTRUCTIONS.get(
+            gender, GENDER_INSTRUCTIONS["unspecified"]
+        )
+    )
+    preferences = str(config.get("user_preferences") or "").strip()
+    if preferences:
+        lines.append(
+            "- Пожелания пользователя к общению (учитывай их): "
+            + preferences
+        )
+    style = str(config.get("user_style") or "auto")
+    style_instruction = user_profiles.STYLE_INSTRUCTIONS.get(style, "")
+    if style_instruction:
+        lines.append(f"- Стиль общения: {style_instruction}")
+    return "\n".join(lines)
+
+
 def build_system_prompt(persona_config=None, memory_summary=""):
     config = normalize_config(persona_config)
     character = characters.get_character(config["character"])
@@ -217,6 +312,7 @@ def build_system_prompt(persona_config=None, memory_summary=""):
     prompt = SYSTEM_PROMPT_TEMPLATE.format(
         identity=identity,
         name=config["name"],
+        user_profile=build_user_section(config),
     )
 
     summary = str(memory_summary or "").strip()
@@ -249,8 +345,10 @@ def build_call_system_prompt(persona_config=None):
         name=config["name"],
         address=config["address"],
     ).strip()
+    user_section = build_user_section(config)
     return (
         f"{identity}\n\n"
+        f"{user_section}\n\n"
         f"Твоё имя — {config['name']}. Представляйся только этим именем "
         f"и никогда не называй себя другим именем.\n\n"
         f"{appendix}"
