@@ -303,11 +303,13 @@ WinForms, из-за чего импорт модуля падал. Патч об
   историю `VoiceCallSession` (`call_service.process_voice_turn`,
   `LLMClient.ask_messages` + `persona.build_call_system_prompt`) и
   возвращает `transcript`/`reply`/`stream_url`; `GET /call/tts/<turn>.mp3`
-  отдаёт Edge-озвучку голосом персонажа chunked-потоком (первый звук
-  через ~2–4 с, без ожидания полного файла; при сбое Android озвучивает
-  через системный TTS). Ответ LLM в звонке ограничен `max_tokens=300`,
-  системный промпт звонка короткий — без инструкций по инструментам.
-- Android (`versionCode 9`, `2.7`): `RemoteService` держит long-poll
+  отдаёт Edge-озвучку голосом персонажа chunked-потоком. `iter_tts_chunks`
+  и `_synthesize_audio` делают до 3 попыток одним и тем же голосом
+  (`TTS_VOICE_ATTEMPTS`), и только потом переходят к запасному — голос
+  персонажа не меняется от реплики к реплике. Ответ LLM в звонке ограничен
+  `max_tokens=300`, системный промпт звонка короткий — без инструкций
+  по инструментам.
+- Android (`versionCode 10`, `2.8`): `RemoteService` держит long-poll
   `/call/events`; `CallController` — рингтон/вибрация, full-screen
   уведомление, ack, палитра персонажа; в `MainActivity` кнопка 📞 и пункт
   меню «Позвонить <персонаж>» запускают `JarvisApi.startOutgoingCall`,
@@ -318,9 +320,15 @@ WinForms, из-за чего импорт модуля падал. Патч об
   `JarvisApi.callTurnText` (JSON `/call/turn`, STT на ПК не нужен);
   если распознаватель недоступен/ошибся 3 раза — fallback на
   `AudioRecord` 16 кГц с VAD по громкости → WAV → `JarvisApi.callTurn`
-  (STT ПК); проигрывание ответа (`MediaPlayer` по `stream_url` с
-  Bearer-заголовком; при ошибке/таймауте — системный TTS) → снова
-  слушает; кнопка «Завершить» отправляет ack. `RemoteService` держит
+  (STT ПК); ответ скачивается из `stream_url` в cache-файл (до 3 попыток)
+  и играется локальным `MediaPlayer` — раньше MediaPlayer читал
+  chunked-поток напрямую и обрывался по таймауту, из-за чего голос
+  менялся на системный TTS; при окончательной ошибке — системный TTS →
+  снова слушает. На время `SpeechRecognizer` потоки `STREAM_MUSIC`,
+  `STREAM_SYSTEM`, `STREAM_NOTIFICATION` временно глушатся через
+  `ADJUST_MUTE` (и возвращаются через `ADJUST_UNMUTE`), чтобы не было
+  системного писка включения/выключения микрофона; кнопка «Завершить»
+  отправляет ack. `RemoteService` держит
   PARTIAL_WAKE_LOCK для long-poll (на Transsion Hibernation всё равно
   может замораживать процесс при выключенном экране — нужно разрешить
   автозапуск/работу в фоне). Манифест: `VIBRATE`, `USE_FULL_SCREEN_INTENT`,

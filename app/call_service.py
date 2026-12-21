@@ -36,6 +36,11 @@ CALLS_DIR = DATA_DIR / "calls"
 ACTIVE_STATES = {"ringing", "answered"}
 TERMINAL_STATES = {"ended", "declined", "missed"}
 MAX_HISTORY = 50
+# Edge TTS иногда отвечает NoAudioReceived на основной голос; несколько
+# повторов тем же голосом сохраняют голос персонажа одинаковым во всех
+# репликах звонка, и только потом используется запасной голос.
+TTS_VOICE_ATTEMPTS = 3
+TTS_RETRY_DELAY = 0.35
 
 DEFAULT_CALLS_CONFIG = {
     "enabled": True,
@@ -833,27 +838,32 @@ class CallService:
         async def _save():
             last_error = None
             for voice in candidates:
-                try:
+                for attempt in range(1, TTS_VOICE_ATTEMPTS + 1):
                     try:
-                        if path.exists():
-                            path.unlink()
-                    except OSError:
-                        pass
-                    communicate = edge_tts.Communicate(
-                        text=text,
-                        voice=voice,
-                        rate=rate,
-                        volume="+0%",
-                        pitch=pitch,
-                        connect_timeout=6,
-                        receive_timeout=20,
-                    )
-                    await communicate.save(str(path))
-                    if path.is_file() and path.stat().st_size > 0:
-                        log.info(f"[CALL] Аудио звонка: голос {voice}.")
-                        return True
-                except Exception as error:
-                    last_error = error
+                        try:
+                            if path.exists():
+                                path.unlink()
+                        except OSError:
+                            pass
+                        communicate = edge_tts.Communicate(
+                            text=text,
+                            voice=voice,
+                            rate=rate,
+                            volume="+0%",
+                            pitch=pitch,
+                            connect_timeout=6,
+                            receive_timeout=20,
+                        )
+                        await communicate.save(str(path))
+                        if path.is_file() and path.stat().st_size > 0:
+                            log.info(f"[CALL] Аудио звонка: голос {voice}.")
+                            return True
+                    except Exception as error:
+                        last_error = error
+                        if attempt < TTS_VOICE_ATTEMPTS:
+                            await asyncio.sleep(
+                                TTS_RETRY_DELAY * attempt
+                            )
             raise last_error or RuntimeError("пустой аудиофайл")
 
         return bool(asyncio.run(_save()))
@@ -908,31 +918,36 @@ class CallService:
         async def generate():
             last_error = None
             for voice in candidates:
-                yielded = False
-                try:
-                    communicate = edge_tts.Communicate(
-                        text=value,
-                        voice=voice,
-                        rate=rate,
-                        volume="+0%",
-                        pitch=pitch,
-                        connect_timeout=6,
-                        receive_timeout=20,
-                    )
-                    async for chunk in communicate.stream():
-                        if chunk.get("type") != "audio":
-                            continue
-                        data = chunk.get("data") or b""
-                        if data:
-                            yielded = True
-                            yield data
-                    if yielded:
-                        log.info(f"[CALL] Поток озвучки: голос {voice}.")
-                        return
-                except Exception as error:
-                    last_error = error
-                    if yielded:
-                        raise
+                for attempt in range(1, TTS_VOICE_ATTEMPTS + 1):
+                    yielded = False
+                    try:
+                        communicate = edge_tts.Communicate(
+                            text=value,
+                            voice=voice,
+                            rate=rate,
+                            volume="+0%",
+                            pitch=pitch,
+                            connect_timeout=6,
+                            receive_timeout=20,
+                        )
+                        async for chunk in communicate.stream():
+                            if chunk.get("type") != "audio":
+                                continue
+                            data = chunk.get("data") or b""
+                            if data:
+                                yielded = True
+                                yield data
+                        if yielded:
+                            log.info(
+                                f"[CALL] Поток озвучки: голос {voice}."
+                            )
+                            return
+                    except Exception as error:
+                        last_error = error
+                        if yielded:
+                            raise
+                    if attempt < TTS_VOICE_ATTEMPTS:
+                        await asyncio.sleep(TTS_RETRY_DELAY * attempt)
             raise last_error or RuntimeError("пустой аудиопоток")
 
         loop = asyncio.new_event_loop()

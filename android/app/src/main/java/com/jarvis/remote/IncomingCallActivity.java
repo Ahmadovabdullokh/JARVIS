@@ -17,7 +17,6 @@ import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.MediaPlayer;
 import android.media.MediaRecorder;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -45,9 +44,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.Locale;
-import java.util.Map;
 
 /**
  * Полноэкранный звонок с JARVIS: входящий (с ПК) и исходящий (с телефона).
@@ -67,6 +64,15 @@ public class IncomingCallActivity extends Activity implements CallController.Lis
 
     private static final int SAMPLE_RATE = 16000;
     private static final int FRAME_SAMPLES = 320; // 20 мс при 16 кГц
+    // Системный распознаватель речи пищит при старте и остановке
+    // прослушивания. На время распознавания глушим потоки, через которые
+    // OEM/Google проигрывают этот звук, и возвращаем громкость перед TTS.
+    private static final int[] RECOGNIZER_MUTE_STREAMS = {
+            AudioManager.STREAM_MUSIC,
+            AudioManager.STREAM_SYSTEM,
+            AudioManager.STREAM_NOTIFICATION,
+    };
+    private static final long RECOGNIZER_MUTE_GUARD_MS = 30000L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Object audioLock = new Object();
@@ -113,11 +119,12 @@ public class IncomingCallActivity extends Activity implements CallController.Lis
     private boolean audioPermissionRequested = false;
     private int ttsSeq = 0;
     private int mediaSeq = 0;
-    private boolean mediaStarted = false;
-    private Runnable streamTimeoutRunnable;
     private SpeechRecognizer speechRecognizer;
     private boolean recognizerListening = false;
     private int recognizerFailures = 0;
+    private boolean recognizerSoundsMuted = false;
+    private Runnable recognizerSoundGuard;
+    private final java.util.List<Integer> mutedStreamsByUs = new ArrayList<>();
 
     private final Runnable timerRunnable = new Runnable() {
         @Override
@@ -616,6 +623,67 @@ public class IncomingCallActivity extends Activity implements CallController.Lis
         }
     }
 
+    private AudioManager audioManager() {
+        if (audioManager == null) {
+            audioManager = (AudioManager) getSystemService(
+                    Context.AUDIO_SERVICE);
+        }
+        return audioManager;
+    }
+
+    private void muteRecognizerSounds() {
+        AudioManager manager = audioManager();
+        if (manager == null || recognizerSoundsMuted) {
+            return;
+        }
+        mutedStreamsByUs.clear();
+        for (int stream : RECOGNIZER_MUTE_STREAMS) {
+            try {
+                if (!manager.isStreamMute(stream)) {
+                    manager.adjustStreamVolume(
+                            stream, AudioManager.ADJUST_MUTE, 0);
+                    mutedStreamsByUs.add(stream);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        recognizerSoundsMuted = true;
+        if (recognizerSoundGuard != null) {
+            handler.removeCallbacks(recognizerSoundGuard);
+        }
+        recognizerSoundGuard = () -> {
+            recognizerSoundGuard = null;
+            restoreRecognizerSounds();
+        };
+        handler.postDelayed(
+                recognizerSoundGuard, RECOGNIZER_MUTE_GUARD_MS);
+    }
+
+    private void restoreRecognizerSounds() {
+        if (recognizerSoundGuard != null) {
+            handler.removeCallbacks(recognizerSoundGuard);
+            recognizerSoundGuard = null;
+        }
+        if (!recognizerSoundsMuted) {
+            return;
+        }
+        recognizerSoundsMuted = false;
+        AudioManager manager = audioManager();
+        try {
+            if (manager != null) {
+                for (int stream : mutedStreamsByUs) {
+                    try {
+                        manager.adjustStreamVolume(
+                                stream, AudioManager.ADJUST_UNMUTE, 0);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        } finally {
+            mutedStreamsByUs.clear();
+        }
+    }
+
     private void toggleSpeaker() {
         speakerOn = !speakerOn;
         enableSpeaker(speakerOn);
@@ -760,9 +828,15 @@ public class IncomingCallActivity extends Activity implements CallController.Lis
         if (!isSessionActive()) {
             return;
         }
+        restoreRecognizerSounds();
         stopListening();
         stopMediaPlayer();
         final int seq = ++mediaSeq;
+        startMediaFile(file, fallbackText, seq);
+    }
+
+    private void startMediaFile(
+            final File file, final String fallbackText, final int seq) {
         try {
             mediaPlayer = new MediaPlayer();
             mediaPlayer.setAudioAttributes(new AudioAttributes.Builder()
@@ -778,12 +852,12 @@ public class IncomingCallActivity extends Activity implements CallController.Lis
             });
             mediaPlayer.setOnErrorListener((mp, what, extra) -> {
                 if (isSessionActive() && seq == mediaSeq) {
+                    stopMediaPlayer();
                     speakWithTts(fallbackText);
                 }
                 return true;
             });
             mediaPlayer.prepare();
-            mediaStarted = true;
             mediaPlayer.start();
         } catch (Exception error) {
             stopMediaPlayer();
@@ -794,84 +868,73 @@ public class IncomingCallActivity extends Activity implements CallController.Lis
     }
 
     /**
-     * Потоковое воспроизведение ответа: сервер отдаёт mp3-чанки Edge TTS
-     * по мере синтеза, поэтому голос персонажа звучит уже через пару секунд,
-     * а не после полной загрузки длинного файла. При сбое — системный TTS.
+     * Ответ в звонке: скачиваем mp3 Edge TTS целиком во временный файл и
+     * играем локально. Раньше MediaPlayer читал chunked-поток напрямую и
+     * периодически обрывался по таймауту, из-за чего реплика озвучивалась
+     * системным TTS — голос менялся от реплики к реплике. Локальный файл
+     * всегда звучит выбранным голосом персонажа; при сетевом сбое — повторы.
      */
     private void playStreamUrl(final String streamPath, final String fallbackText) {
         if (!isSessionActive()) {
             return;
         }
+        restoreRecognizerSounds();
         stopListening();
         stopMediaPlayer();
         final int seq = ++mediaSeq;
-        try {
-            String server = JarvisApi.base(getApplicationContext());
-            String auth = JarvisApi.token(getApplicationContext());
-            if (server.isEmpty() || auth.isEmpty() || streamPath.isEmpty()) {
-                speakWithTts(fallbackText);
-                return;
-            }
-            String fullUrl = streamPath;
-            if (!fullUrl.startsWith("http://") && !fullUrl.startsWith("https://")) {
-                if (!fullUrl.startsWith("/")) {
-                    fullUrl = "/" + fullUrl;
-                }
-                fullUrl = server + fullUrl;
-            }
-            Map<String, String> headers = new HashMap<>();
-            headers.put("Authorization", "Bearer " + auth);
-            mediaStarted = false;
-            mediaPlayer = new MediaPlayer();
-            mediaPlayer.setAudioAttributes(new AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build());
-            mediaPlayer.setDataSource(
-                    getApplicationContext(), Uri.parse(fullUrl), headers);
-            mediaPlayer.setOnPreparedListener(mp -> {
-                if (!isSessionActive() || seq != mediaSeq) {
-                    return;
-                }
-                mediaStarted = true;
-                mp.start();
-            });
-            mediaPlayer.setOnCompletionListener(mp -> {
-                if (!isSessionActive() || seq != mediaSeq) {
-                    return;
-                }
-                onAssistantSpeechFinished();
-            });
-            mediaPlayer.setOnErrorListener((mp, what, extra) -> {
-                if (isSessionActive() && seq == mediaSeq) {
-                    stopMediaPlayer();
-                    speakWithTts(fallbackText);
-                }
-                return true;
-            });
-            mediaPlayer.prepareAsync();
-            if (streamTimeoutRunnable != null) {
-                handler.removeCallbacks(streamTimeoutRunnable);
-            }
-            streamTimeoutRunnable = () -> {
-                if (isSessionActive() && seq == mediaSeq && !mediaStarted) {
-                    stopMediaPlayer();
-                    speakWithTts(fallbackText);
-                }
-            };
-            handler.postDelayed(streamTimeoutRunnable, 12000);
-        } catch (Exception error) {
-            stopMediaPlayer();
-            if (isSessionActive()) {
-                speakWithTts(fallbackText);
-            }
+        final String server = JarvisApi.base(getApplicationContext());
+        final String auth = JarvisApi.token(getApplicationContext());
+        if (server.isEmpty() || auth.isEmpty() || streamPath.isEmpty()) {
+            speakWithTts(fallbackText);
+            return;
         }
+        final File target = new File(
+                getCacheDir(),
+                "jarvis_call_reply_" + currentCallId + "_"
+                        + System.nanoTime() + ".mp3");
+        Thread thread = new Thread(() -> {
+            boolean ok = false;
+            for (int attempt = 0; attempt < 3; attempt++) {
+                if (!isSessionActive() || seq != mediaSeq) {
+                    break;
+                }
+                ok = JarvisApi.downloadCallAudio(
+                        getApplicationContext(), streamPath, target);
+                if (ok && target.isFile() && target.length() > 0) {
+                    break;
+                }
+                ok = false;
+                try {
+                    Thread.sleep(350L * (attempt + 1));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            final boolean ready = ok && target.isFile()
+                    && target.length() > 0;
+            runOnUiThread(() -> {
+                if (!isSessionActive() || seq != mediaSeq) {
+                    target.delete();
+                    return;
+                }
+                if (ready) {
+                    startMediaFile(target, fallbackText, seq);
+                } else {
+                    target.delete();
+                    speakWithTts(fallbackText);
+                }
+            });
+        }, "JARVIS-CallReplyAudio");
+        thread.setDaemon(true);
+        thread.start();
     }
 
     private void speakWithTts(final String text) {
         if (!isSessionActive()) {
             return;
         }
+        restoreRecognizerSounds();
         stopListening();
         stopMediaPlayer();
         final int seq = ++ttsSeq;
@@ -969,11 +1032,6 @@ public class IncomingCallActivity extends Activity implements CallController.Lis
 
     private void stopMediaPlayer() {
         mediaSeq++;
-        mediaStarted = false;
-        if (streamTimeoutRunnable != null) {
-            handler.removeCallbacks(streamTimeoutRunnable);
-            streamTimeoutRunnable = null;
-        }
         if (mediaPlayer != null) {
             try {
                 if (mediaPlayer.isPlaying()) {
@@ -989,12 +1047,32 @@ public class IncomingCallActivity extends Activity implements CallController.Lis
         }
     }
 
+    private void cleanupReplyAudioFiles() {
+        File cache = getCacheDir();
+        File[] files = cache == null ? null : cache.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (File item : files) {
+            String name = item.getName();
+            if (name.startsWith("jarvis_call_reply_")
+                    && name.endsWith(".mp3")) {
+                try {
+                    item.delete();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
     private void stopAudio() {
         if (audioRetryRunnable != null) {
             handler.removeCallbacks(audioRetryRunnable);
             audioRetryRunnable = null;
         }
+        restoreRecognizerSounds();
         stopMediaPlayer();
+        cleanupReplyAudioFiles();
         if (tts != null) {
             try {
                 tts.stop();
@@ -1210,11 +1288,13 @@ public class IncomingCallActivity extends Activity implements CallController.Lis
             intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
             intent.putExtra(
                     RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+            muteRecognizerSounds();
             recognizerListening = true;
             recognizer.startListening(intent);
             Log.i("JarvisCall", "speech recognizer start gen=" + gen);
         } catch (Exception error) {
             Log.w("JarvisCall", "recognizer start failed: " + error);
+            restoreRecognizerSounds();
             cleanupRecognizer(speechRecognizer);
             recognizerFailures++;
             scheduleListening(300);
@@ -1223,6 +1303,7 @@ public class IncomingCallActivity extends Activity implements CallController.Lis
 
     private void stopListening() {
         liveGeneration++;
+        restoreRecognizerSounds();
         SpeechRecognizer recognizer = speechRecognizer;
         speechRecognizer = null;
         recognizerListening = false;

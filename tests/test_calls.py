@@ -1,8 +1,10 @@
 """Тесты звонков-уведомлений: сервис, задачи, remote API и UI-мост."""
 
 import json
+import sys
 import threading
 import time
+import types
 from http.client import HTTPConnection
 from unittest.mock import patch
 
@@ -499,6 +501,122 @@ class TestCallService:
         assert "JARVIS" not in call["title"]
         assert "JARVIS" not in call["text"]
         assert "Кира" in call["text"]
+
+
+class TestCallTtsVoice:
+    PRIMARY = "en-US-AvaMultilingualNeural"
+    FALLBACK = "en-US-EmmaMultilingualNeural"
+
+    def _config(self, patched_config):
+        patched_config["config"] = {
+            "calls": dict(BASE_CONFIG["calls"]),
+            "persona": {
+                "character": "sakura",
+                "name": "Сакура",
+                "address": "сэмпай",
+            },
+            "tts": {
+                "voice": self.PRIMARY,
+                "voices": [self.PRIMARY, self.FALLBACK],
+                "fallback_voices": [self.FALLBACK],
+                "pitch": "+25Hz",
+                "rate": 185,
+                "gender": "female",
+            },
+        }
+        return patched_config["config"]
+
+    def test_stream_retries_primary_voice_before_fallback(
+        self, patched_config
+    ):
+        raw = self._config(patched_config)
+        primary = self.PRIMARY
+        calls = []
+
+        class FakeCommunicate:
+            def __init__(self, **kwargs):
+                self.voice = kwargs.get("voice", "")
+                calls.append(self.voice)
+
+            async def stream(self):
+                attempts = sum(1 for v in calls if v == primary)
+                if self.voice == primary and attempts < 3:
+                    raise RuntimeError("NoAudioReceived")
+                yield {"type": "audio", "data": b"ID3" + self.voice.encode()}
+
+        fake = types.ModuleType("edge_tts")
+        fake.Communicate = FakeCommunicate
+        with patch.dict(sys.modules, {"edge_tts": fake}), patch.object(
+            call_service, "TTS_RETRY_DELAY", 0
+        ):
+            chunks = list(
+                call_service.get_call_service().iter_tts_chunks(
+                    "Привет", raw
+                )
+            )
+        assert b"".join(chunks) == b"ID3" + self.PRIMARY.encode()
+        assert calls == [self.PRIMARY] * 3
+
+    def test_stream_falls_back_after_three_primary_errors(
+        self, patched_config
+    ):
+        raw = self._config(patched_config)
+        primary = self.PRIMARY
+        calls = []
+
+        class FakeCommunicate:
+            def __init__(self, **kwargs):
+                self.voice = kwargs.get("voice", "")
+                calls.append(self.voice)
+
+            async def stream(self):
+                if self.voice == primary:
+                    raise RuntimeError("NoAudioReceived")
+                yield {"type": "audio", "data": b"ID3" + self.voice.encode()}
+
+        fake = types.ModuleType("edge_tts")
+        fake.Communicate = FakeCommunicate
+        with patch.dict(sys.modules, {"edge_tts": fake}), patch.object(
+            call_service, "TTS_RETRY_DELAY", 0
+        ):
+            chunks = list(
+                call_service.get_call_service().iter_tts_chunks(
+                    "Привет", raw
+                )
+            )
+        assert b"".join(chunks) == b"ID3" + self.FALLBACK.encode()
+        assert calls == [self.PRIMARY] * 3 + [self.FALLBACK]
+
+    def test_greeting_audio_retries_primary_voice(
+        self, patched_config, tmp_path
+    ):
+        raw = self._config(patched_config)
+        primary = self.PRIMARY
+        calls = []
+
+        class FakeCommunicate:
+            def __init__(self, **kwargs):
+                self.voice = kwargs.get("voice", "")
+                calls.append(self.voice)
+
+            async def save(self, path):
+                if self.voice == primary:
+                    raise RuntimeError("NoAudioReceived")
+                with open(path, "wb") as handle:
+                    handle.write(b"ID3" + self.voice.encode())
+
+        fake = types.ModuleType("edge_tts")
+        fake.Communicate = FakeCommunicate
+        target = tmp_path / "call.mp3"
+        with patch.dict(sys.modules, {"edge_tts": fake}), patch.object(
+            call_service, "TTS_RETRY_DELAY", 0
+        ):
+            ok = call_service.get_call_service()._synthesize_audio(
+                "Привет", target, raw
+            )
+        assert ok is True
+        assert target.read_bytes() == b"ID3" + self.FALLBACK.encode()
+        assert calls == [self.PRIMARY] * 3 + [self.FALLBACK]
 
 
 class TestTaskTriggers:
