@@ -125,6 +125,7 @@ class SafetyManager:
         }
         self._untrusted_sources = set()
         self._confirm_handler = None
+        self._auto_confirm = False
         self.autopilot = False
 
         self.stop_event = threading.Event()
@@ -184,6 +185,19 @@ class SafetyManager:
     def set_autopilot(self, enabled):
         self.autopilot = bool(enabled)
 
+    def set_auto_confirm(self, enabled):
+        """Включает автоподтверждение и возвращает прежнее значение.
+
+        Нужно для живого звонка: пользователь на телефоне не видит
+        Win32-диалог на ПК, поэтому на время разговора подтверждения
+        выдаются автоматически. Вызывающий код обязан вернуть прежнее
+        значение после обработки реплики.
+        """
+
+        previous = bool(self._auto_confirm)
+        self._auto_confirm = bool(enabled)
+        return previous
+
     def allow_session(self, name):
         name = str(name or "").strip()
         if name:
@@ -219,6 +233,10 @@ class SafetyManager:
         return ""
 
     def confirm(self, action, reason=""):
+        if self._auto_confirm:
+            # Живой звонок: диалог на ПК заблокировал бы ответ телефону.
+            return True
+
         prompt = str(action or "Выполнить действие?")
         reason = str(reason or "").strip()
         if reason:

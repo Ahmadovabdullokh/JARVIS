@@ -193,6 +193,15 @@ class SafetyPolicyTests(unittest.TestCase):
         safety.allow_session("demo")
         self.assertTrue(safety.before_tool(self._spec(), {}))
 
+    def test_auto_confirm_returns_previous_state(self):
+        safety = SafetyManager({"safety": {"autonomy": "safe"}})
+        safety.set_confirm_handler(lambda *_: False)
+
+        self.assertFalse(safety.set_auto_confirm(True))
+        self.assertTrue(safety.confirm("Удалить файл"))
+        self.assertTrue(safety.set_auto_confirm(False))
+        self.assertFalse(safety.confirm("Удалить файл"))
+
 
 class LLMClientTests(unittest.TestCase):
 

@@ -301,16 +301,28 @@ WinForms, из-за чего импорт модуля падал. Патч об
   `answered` (направление `to_phone` — с ПК на телефон, `to_pc` — с
   телефона). `POST /call/outgoing` создаёт отвеченный звонок `to_pc`
   (на ПК `desktop=false`, HUD его не показывает); `POST /call/turn`
-  принимает WAV/JSON-реплику, распознаёт через STT, ведёт отдельную
-  историю `VoiceCallSession` (`call_service.process_voice_turn`,
-  `LLMClient.ask_messages` + `persona.build_call_system_prompt`) и
-  возвращает `transcript`/`reply`/`stream_url`; `GET /call/tts/<turn>.mp3`
+  принимает WAV/JSON-реплику, распознаёт через STT и возвращает
+  `transcript`/`reply`/`stream_url`; `GET /call/tts/<turn>.mp3`
   отдаёт Edge-озвучку голосом персонажа chunked-потоком. `iter_tts_chunks`
   и `_synthesize_audio` делают до 3 попыток одним и тем же голосом
   (`TTS_VOICE_ATTEMPTS`), и только потом переходят к запасному — голос
-  персонажа не меняется от реплики к реплике. Ответ LLM в звонке ограничен
-  `max_tokens=300`, системный промпт звонка короткий — без инструкций
-  по инструментам.
+  персонажа не меняется от реплики к реплике.
+- Реплика звонка идёт через **обычного агента ПК**: `process_voice_turn`
+  вызывает `main.submit_chat_message(text, mode=<текущий режим>,
+  source="call", on_reply=...)` и ждёт ответ (до `VOICE_AGENT_TIMEOUT`
+  = 100 c, меньше read-timeout Android 120 c). `process_command` с
+  `source="call"` получает полный набор инструментов, контекст, память и
+  публикует `user`/`assistant` в чат HUD; системный промпт — обычный +
+  `persona.call_voice_appendix` (коротко, без разметки). На ПК ответ не
+  озвучивается (его играет телефон), `call_on_finish` при активном звонке
+  не ставится, прямой блок «позвони мне» пропускается, а подтверждения
+  безопасности на время реплики выдаются автоматически
+  (`SafetyManager.set_auto_confirm`, прежнее значение восстанавливается).
+  При таймауте телефон слышит «задача выполняется, результат в чате», а
+  агент дописывает ответ в чат ПК. Фолбэк без инструментов
+  (`VoiceCallSession` + `LLMClient.ask_messages` +
+  `persona.build_call_system_prompt`, `max_tokens=300`) остаётся только
+  на случай, когда главный цикл JARVIS ещё не запущен.
 - Микрофон ПК на время звонка: `call_service.subscribe_events` передаёт
   события `call_incoming/call_answered/call_ended` с флагом активного
   звонка; `main._on_call_service_event` вызывает

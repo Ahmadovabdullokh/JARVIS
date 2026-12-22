@@ -90,11 +90,19 @@ def submit_chat_message(
     text: str,
     mode: str | None = None,
     on_reply=None,
+    source: str = "chat",
 ) -> bool:
+    """Ставит сообщение в очередь главного цикла.
+
+    ``source`` = "chat" (обычный чат), "call" (реплика из живого звонка)
+    или "voice" (микрофон ПК). Для "call" ответ не озвучивается на ПК:
+    его проигрывает телефон.
+    """
+
     text = str(text).strip()
     if not text:
         return False
-    item: tuple = ("chat", text, get_chat_mode(mode))
+    item: tuple = (str(source or "chat"), text, get_chat_mode(mode))
     if on_reply is not None:
         item = (*item, on_reply)
     _COMMAND_QUEUE.put(item)
@@ -149,6 +157,16 @@ def get_llm():
     """Активный LLMClient (или None)."""
 
     return _ACTIVE_LLM
+
+
+def assistant_running() -> bool:
+    """Запущен ли главный цикл JARVIS и готов ли агент ПК.
+
+    Живой звонок использует обычного агента только когда цикл реально
+    работает; иначе остаётся голосовой фолбэк без инструментов.
+    """
+
+    return _ACTIVE_AGENT is not None and not _STOP_EVENT.is_set()
 
 
 def cancel_running_tasks() -> bool:
@@ -947,6 +965,11 @@ def process_command(
     if not text:
         return True
 
+    # Реплику из звонка озвучивает телефон: на ПК её не дублируем,
+    # иначе ответ звучит дважды и попадает в комнату.
+    if source == "call":
+        speak_output = False
+
     code_config = get_code_config(pc_agent.config)
     pc_agent.safety.set_autopilot(
         mode == "code" and bool(code_config.get("autopilot", True))
@@ -978,25 +1001,28 @@ def process_command(
     # --------------------------------------------------------
     # 0. Явные команды звонка («позвони мне», «через N минут»)
     # Обрабатываются напрямую в любом режиме, включая code, где
-    # у LLM нет инструментов звонка.
+    # у LLM нет инструментов звонка. Во время живого звонка блок
+    # пропускаем: пользователь уже на линии, новый звонок завершил
+    # бы текущий разговор.
     # --------------------------------------------------------
 
-    try:
-        handled_call, call_reply = call_service.handle_direct_call(
-            text,
-            address=address,
-        )
-    except Exception as error:
-        handled_call, call_reply = False, ""
-        log.info(
-            f"[CALL] Ошибка прямой команды: "
-            f"{type(error).__name__}: {error}"
-        )
-    if handled_call:
-        log.info(f"[CALL] {call_reply}")
-        finish_trace(call_reply, "call")
-        respond(call_reply)
-        return True
+    if source != "call":
+        try:
+            handled_call, call_reply = call_service.handle_direct_call(
+                text,
+                address=address,
+            )
+        except Exception as error:
+            handled_call, call_reply = False, ""
+            log.info(
+                f"[CALL] Ошибка прямой команды: "
+                f"{type(error).__name__}: {error}"
+            )
+        if handled_call:
+            log.info(f"[CALL] {call_reply}")
+            finish_trace(call_reply, "call")
+            respond(call_reply)
+            return True
 
     # --------------------------------------------------------
     # 1. Простые локальные команды (не в режимах chat/code)
@@ -1115,7 +1141,13 @@ def process_command(
     pc_agent.current_trace = trace
     task_meta = {"source": source}
     try:
-        if call_service.wants_call_on_finish(text):
+        # Во время звонка не создаём ещё один звонок по завершении
+        # задачи: create_call завершил бы текущий разговор.
+        if (
+            source != "call"
+            and call_service.current_call() is None
+            and call_service.wants_call_on_finish(text)
+        ):
             task_meta["call_on_finish"] = True
     except Exception:
         pass
@@ -1208,6 +1240,11 @@ def process_command(
             )
             + persona.mode_system_appendix(mode)
         )
+        if source == "call":
+            # Звонок идёт через того же агента, что и чат: инструменты
+            # доступны, но отвечать нужно коротко и без разметки —
+            # ответ озвучивает телефон.
+            system += "\n\n" + persona.call_voice_appendix(persona_config)
 
         rag_index = None
         try:
@@ -1608,6 +1645,16 @@ def run_assistant(
                 continue
 
             pause_listening.set()
+            # В живом звонке пользователь не видит диалог подтверждения
+            # на ПК — на время реплики подтверждения выдаются сами.
+            call_auto_confirm = None
+            if source == "call":
+                try:
+                    call_auto_confirm = pc_agent.safety.set_auto_confirm(
+                        True
+                    )
+                except Exception:
+                    call_auto_confirm = None
             try:
                 should_continue = process_command(
                     text=text,
@@ -1617,7 +1664,8 @@ def run_assistant(
                     memory=memory,
                     persona_config=persona_config,
                     speak_output=(
-                        source == "voice" or speak_text_enabled()
+                        source == "voice"
+                        or (source != "call" and speak_text_enabled())
                     ),
                     source=source,
                     mode=mode,
@@ -1637,6 +1685,11 @@ def run_assistant(
                     f"Ошибка выполнения команды: {error}",
                 )
             finally:
+                if call_auto_confirm is not None:
+                    try:
+                        pc_agent.safety.set_auto_confirm(call_auto_confirm)
+                    except Exception:
+                        pass
                 pause_listening.clear()
                 idle_status()
     finally:

@@ -41,6 +41,10 @@ MAX_HISTORY = 50
 # репликах звонка, и только потом используется запасной голос.
 TTS_VOICE_ATTEMPTS = 3
 TTS_RETRY_DELAY = 0.35
+# Сколько ждём ответ обычного агента ПК на реплику в звонке. Меньше
+# read-timeout Android-клиента (120 c), чтобы телефон успел получить
+# осмысленный ответ, а не сетевую ошибку.
+VOICE_AGENT_TIMEOUT = 100.0
 
 DEFAULT_CALLS_CONFIG = {
     "enabled": True,
@@ -1042,8 +1046,110 @@ class CallService:
                 self._voice_sessions[call["id"]] = session
             return self.public_call(call), session
 
+    def _ask_pc_agent(self, text, timeout=None):
+        """Передаёт реплику в обычный чат ПК и ждёт ответ агента.
+
+        Возвращает:
+          * текст ответа — агент ответил;
+          * ``""`` — реплика принята, но агент не успел за таймаут
+            (задача продолжается в чате на компьютере);
+          * ``None`` — главный цикл JARVIS не запущен, нужен фолбэк.
+        """
+
+        try:
+            from app.main import assistant_running, submit_chat_message
+        except Exception:
+            return None
+        try:
+            if not assistant_running():
+                return None
+        except Exception:
+            return None
+
+        done = threading.Event()
+        answer = {}
+
+        def on_reply(message):
+            answer["text"] = str(message or "")
+            done.set()
+
+        try:
+            accepted = submit_chat_message(
+                text,
+                mode=None,
+                on_reply=on_reply,
+                source="call",
+            )
+        except Exception as error:
+            log.info(
+                "[CALL] Реплика не передана агенту: %s: %s",
+                type(error).__name__,
+                error,
+            )
+            return None
+        if not accepted:
+            return None
+
+        wait = VOICE_AGENT_TIMEOUT if timeout is None else float(timeout)
+        if not done.wait(max(0.05, wait)):
+            log.info(
+                "[CALL] Агент не ответил за %.0f c: задача продолжается "
+                "в чате на компьютере.",
+                wait,
+            )
+            return ""
+        return str(answer.get("text") or "").strip()
+
+    @staticmethod
+    def _llm_call_reply(session, user_text):
+        """Голосовой фолбэк без инструментов (JARVIS ещё не запущен)."""
+
+        try:
+            from app.main import get_llm
+
+            llm = get_llm()
+        except Exception:
+            llm = None
+        if llm is None or not getattr(llm, "use_llm", True):
+            return ""
+        messages = list(session.history) + [
+            {"role": "user", "content": user_text}
+        ]
+        try:
+            if hasattr(llm, "ask_messages"):
+                return llm.ask_messages(
+                    messages,
+                    system=session.system_prompt,
+                    max_tokens=300,
+                    temperature=0.55,
+                )
+            return llm.ask(
+                user_text,
+                system=session.system_prompt,
+                remember=False,
+            )
+        except Exception as error:
+            log.info(
+                "[CALL] Ошибка LLM в звонке: %s: %s",
+                type(error).__name__,
+                error,
+            )
+            return ""
+
+    @staticmethod
+    def _remember_turn(session, user_text, reply_text):
+        session.history.append({"role": "user", "content": user_text})
+        session.history.append({"role": "assistant", "content": reply_text})
+        if len(session.history) > 24:
+            session.history = session.history[-24:]
+
     def process_voice_turn(self, call_id, text):
         """Одна реплика пользователя в живом звонке → ответ и озвучка.
+
+        Реплика идёт через обычный агент ПК (инструменты, контекст,
+        память, чат в HUD) — телефон получает тот же ответ в озвучке
+        голосом персонажа. Если главный цикл JARVIS ещё не запущен,
+        используется голосовой фолбэк без инструментов.
 
         Возвращает словарь для ``POST /call/turn``. Если звонок уже завершён
         или ещё не отвечен, выбрасывает ``CallInactiveError``.
@@ -1072,52 +1178,37 @@ class CallService:
                 if current is None or current.get("state") != "answered":
                     raise CallInactiveError("Звонок завершён или не активен.")
 
-            reply_text = ""
-            llm = None
-            try:
-                from app.main import get_llm
-
-                llm = get_llm()
-            except Exception:
-                llm = None
-            if llm is not None and getattr(llm, "use_llm", True):
-                messages = list(session.history) + [
-                    {"role": "user", "content": user_text}
-                ]
-                try:
-                    if hasattr(llm, "ask_messages"):
-                        reply_text = llm.ask_messages(
-                            messages,
-                            system=session.system_prompt,
-                            max_tokens=300,
-                            temperature=0.55,
-                        )
-                    else:
-                        reply_text = llm.ask(
-                            user_text,
-                            system=session.system_prompt,
-                            remember=False,
-                        )
-                except Exception as error:
-                    log.info(
-                        "[CALL] Ошибка LLM в звонке: %s: %s",
-                        type(error).__name__,
-                        error,
-                    )
-                    reply_text = ""
-            reply_text = _clean_speech(reply_text, limit=1200)
-            if not reply_text:
-                reply_text = (
-                    "Прости, сейчас не получилось ответить. "
-                    "Попробуй сказать ещё раз."
+            # Обычный путь: реплика уходит в тот же агент, что и чат
+            # на ПК, — с инструментами, контекстом и памятью. Телефон
+            # получает тот же ответ в озвучке голосом персонажа.
+            reply_text = self._ask_pc_agent(user_text)
+            if reply_text is None:
+                # JARVIS ещё не запущен — прежний голосовой путь.
+                reply_text = _clean_speech(
+                    self._llm_call_reply(session, user_text),
+                    limit=1200,
                 )
-
-            session.history.append({"role": "user", "content": user_text})
-            session.history.append(
-                {"role": "assistant", "content": reply_text}
-            )
-            if len(session.history) > 24:
-                session.history = session.history[-24:]
+                if not reply_text:
+                    reply_text = (
+                        "Прости, сейчас не получилось ответить. "
+                        "Попробуй сказать ещё раз."
+                    )
+                self._remember_turn(session, user_text, reply_text)
+            elif not reply_text:
+                # Агент принял реплику, но длинная цепочка инструментов
+                # не успела за таймаут: результат появится в чате ПК.
+                reply_text = (
+                    "Задача выполняется, результат появится в чате "
+                    "на компьютере."
+                )
+            else:
+                reply_text = _clean_speech(reply_text, limit=1200)
+                if not reply_text:
+                    reply_text = (
+                        "Прости, сейчас не получилось ответить. "
+                        "Попробуй сказать ещё раз."
+                    )
+                self._remember_turn(session, user_text, reply_text)
 
             audio_ready = False
             audio_url = ""

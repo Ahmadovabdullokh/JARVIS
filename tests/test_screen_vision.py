@@ -279,6 +279,28 @@ class ScreenVisionTests(unittest.TestCase):
         )
         self.assertTrue(command_queue.empty())
 
+    def test_call_message_carries_source_and_reply_callback(self):
+        command_queue = queue.Queue()
+
+        def callback(text):
+            return None
+
+        with patch.object(
+            assistant_main,
+            "_COMMAND_QUEUE",
+            command_queue,
+        ):
+            assistant_main.submit_chat_message(
+                "посмотри проект",
+                source="call",
+                on_reply=callback,
+            )
+
+        self.assertEqual(
+            command_queue.get_nowait(),
+            ("call", "посмотри проект", "tasks", callback),
+        )
+
     def test_command_catalog_includes_tools_and_local_commands(self):
         catalog = assistant_main.get_command_catalog(PCAgent())
         names = {

@@ -85,6 +85,24 @@ class PersonaTests(unittest.TestCase):
 
         self.assertIn("JARVIS", prompt)
 
+    def test_call_voice_appendix_allows_computer_tools(self):
+        appendix = persona.call_voice_appendix(
+            {"persona": {"address": "сэр", "name": "JARVIS"}}
+        )
+
+        self.assertIn("ТЕЛЕФОННОГО ЗВОНКА", appendix)
+        self.assertIn("инструменты управления компьютером", appendix)
+        self.assertNotIn("нет инструментов", appendix)
+
+    def test_call_system_prompt_fallback_is_honest_about_tools(self):
+        prompt = persona.build_call_system_prompt(
+            {"persona": {"address": "сэр", "name": "JARVIS"}}
+        )
+
+        self.assertIn("JARVIS", prompt)
+        self.assertIn("ТЕЛЕФОННОГО ЗВОНКА", prompt)
+        self.assertIn("инструменты ПК недоступны", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

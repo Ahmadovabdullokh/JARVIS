@@ -526,6 +526,77 @@ class TestCallService:
         assert "Кира" in call["text"]
 
 
+class TestVoiceTurnUsesPcAgent:
+    def _answered_call(self, service):
+        call = service.create_call("Тест", "Привет", force=True)
+        service.answer_call(call["id"], by="android")
+        return call
+
+    def test_voice_turn_goes_through_pc_chat(self, patched_config):
+        service = call_service.get_call_service()
+        call = self._answered_call(service)
+        captured = {}
+
+        def fake_submit(text, mode=None, on_reply=None, source="chat"):
+            captured.update(
+                text=text,
+                mode=mode,
+                source=source,
+                has_reply=on_reply is not None,
+            )
+            on_reply("Посмотрел проект PythonProject10, сэр.")
+            return True
+
+        with patch("app.main.assistant_running", return_value=True), patch(
+            "app.main.submit_chat_message", side_effect=fake_submit
+        ):
+            result = service.process_voice_turn(
+                call["id"], "посмотри python project 10"
+            )
+
+        assert result["ok"] is True
+        assert result["reply"] == "Посмотрел проект PythonProject10, сэр."
+        assert result["transcript"] == "посмотри python project 10"
+        assert captured == {
+            "text": "посмотри python project 10",
+            "mode": None,
+            "source": "call",
+            "has_reply": True,
+        }
+
+    def test_voice_turn_timeout_reports_chat_progress(self, patched_config):
+        service = call_service.get_call_service()
+        call = self._answered_call(service)
+
+        with patch("app.main.assistant_running", return_value=True), patch(
+            "app.main.submit_chat_message", return_value=True
+        ), patch.object(call_service, "VOICE_AGENT_TIMEOUT", 0.05):
+            result = service.process_voice_turn(call["id"], "сделай отчёт")
+
+        assert result["ok"] is True
+        assert "чат" in result["reply"].lower()
+
+    def test_voice_turn_falls_back_when_assistant_not_running(
+        self, patched_config
+    ):
+        service = call_service.get_call_service()
+        call = self._answered_call(service)
+
+        class FakeLLM:
+            use_llm = True
+
+            def ask_messages(self, messages, system=None, max_tokens=None,
+                             temperature=0.6):
+                return "Голосовой фолбэк."
+
+        with patch("app.main.assistant_running", return_value=False), patch(
+            "app.main.get_llm", return_value=FakeLLM()
+        ):
+            result = service.process_voice_turn(call["id"], "привет")
+
+        assert result["reply"] == "Голосовой фолбэк."
+
+
 class TestCallTtsVoice:
     PRIMARY = "en-US-AvaMultilingualNeural"
     FALLBACK = "en-US-EmmaMultilingualNeural"

@@ -257,6 +257,64 @@ class DirectApplicationCommandTests(unittest.TestCase):
         )
         _tracer.return_value.start.return_value.finish.assert_called_once()
 
+    @patch("app.main.call_service.current_call", return_value=None)
+    @patch("app.main.resolve_project_reference")
+    @patch("app.main.speak")
+    @patch("app.main.publish_ui_event")
+    @patch("app.main.handle_command", return_value=None)
+    @patch("app.main.tracer")
+    def test_call_source_keeps_computer_tools_and_skips_pc_speech(
+        self,
+        tracer,
+        _handle_command,
+        publish_ui_event,
+        speak,
+        _resolve_project,
+        _current_call,
+    ):
+        trace = tracer.return_value.start.return_value
+        _resolve_project.return_value = SimpleNamespace(
+            status="none",
+            path=None,
+            name="",
+            searched="",
+        )
+        pc_agent = Mock()
+        pc_agent.config = {}
+        pc_agent.handle.return_value = None
+        pc_agent.get_llm_tools.return_value = []
+        pc_agent.is_tool_parallel_safe.return_value = True
+        pc_agent.tasks.create.return_value = "task-1"
+        pc_agent.tasks.get.return_value = None
+        llm = Mock()
+        llm.use_llm = True
+        llm.session_store = None
+        llm.ask_with_tools.return_value = "Посмотрел проект, сэр."
+
+        process_command(
+            text="посмотри python project 10",
+            tts=None,
+            pc_agent=pc_agent,
+            llm=llm,
+            persona_config={"address": "сэр"},
+            speak_output=True,
+            source="call",
+            mode="tasks",
+        )
+
+        pc_agent.get_llm_tools.assert_called_once()
+        speak.assert_not_called()
+        publish_ui_event.assert_any_call(
+            "user", "посмотри python project 10"
+        )
+        publish_ui_event.assert_any_call(
+            "assistant", "Посмотрел проект, сэр."
+        )
+        system = llm.ask_with_tools.call_args.kwargs["system"]
+        self.assertIn("ТЕЛЕФОННОГО ЗВОНКА", system)
+        self.assertIn("инструменты управления компьютером", system)
+        trace.finish.assert_called_once()
+
     @patch("app.tools.apps.activate_window")
     @patch("app.tools.apps.os.startfile", side_effect=OSError)
     @patch("app.tools.apps._appx_executable", return_value=None)
