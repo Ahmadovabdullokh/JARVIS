@@ -415,14 +415,26 @@ class LLMClient:
 
     @staticmethod
     def _error_summary(status_code, text):
+        lowered = str(text or "").lower()
         if status_code == 401:
             return (
                 "HTTP 401: неверный или просроченный API-ключ."
             )
+        if status_code == 400 and (
+            "train on request data" in lowered
+            or "allow paid endpoints" in lowered
+        ):
+            return (
+                "HTTP 400: провайдер требует разрешение на обучение — "
+                "включите «Allow paid endpoints that train on request "
+                "data» в OpenCode Console → Settings → Privacy."
+            )
         if status_code == 403:
-            lowered = str(text or "").lower()
             if "region" in lowered or "not available in your country" in lowered:
-                return "HTTP 403: модель недоступна в вашем регионе."
+                return (
+                    "HTTP 403: модель недоступна в вашем регионе — "
+                    "нужен прокси/VPN в разрешённой стране."
+                )
             return (
                 "HTTP 403: доступ запрещён. Проверьте ключ, права "
                 "и выбранную модель."

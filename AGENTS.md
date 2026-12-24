@@ -384,7 +384,11 @@ WinForms, из-за чего импорт модуля падал. Патч об
   модель по умолчанию `beam-contributor`. Алиасы: `opencode-go`,
   `open-code`, `opencode_go`. Для запросов к `opencode.ai` клиент шлёт
   `User-Agent` JARVIS и `x-opencode-session`; базовый URL можно указывать
-  без `/chat/completions` — он дополнится автоматически.
+  без `/chat/completions` — он дополнится автоматически. Beam Contributor
+  и Iceman Contributor Free требуют включённого разрешения «Allow paid
+  endpoints that train on request data» в Console → Settings → Privacy;
+  Beam Contributor также недоступен в ряде стран (включая РФ) — запросы
+  должны идти через живой системный прокси/VPN (см. `app/proxy.py`).
 - Режим кода: `code.model` в `config.json` задаёт отдельную модель
   (тот же провайдер/ключ/эндпоинт/fallback). `get_code_llm_config` в
   `app/config.py`, `LLMClient.clone_for_model`; в `run_assistant`

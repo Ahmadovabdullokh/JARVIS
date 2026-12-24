@@ -100,6 +100,17 @@ class TestOpenCodeProvider:
         assert "регионе" not in LLMClient._error_summary(403, "forbidden")
         assert "доступ запрещён" in LLMClient._error_summary(403, "forbidden")
 
+    def test_training_permission_error_is_explained(self):
+        summary = LLMClient._error_summary(
+            400,
+            '{"error":{"type":"invalid_request_error","message":'
+            '"Every provider serving this model trains on request data. '
+            'Turn on \\"Allow paid endpoints that train on request '
+            'data\\" at https://opencode.ai/console/.../privacy#training"}}',
+        )
+        assert "обучение" in summary
+        assert "Settings → Privacy" in summary
+
 
 class TestOpenCodeConfig:
 
