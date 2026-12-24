@@ -359,6 +359,9 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -WithPlaywright
 | `Ctrl+Alt+T` | Перевести экран |
 | `Ctrl+Alt+P` | Прочитать страницу |
 
+Горячие клавиши работают в любой раскладке клавиатуры, включая русскую:
+комбинации сравниваются по виртуальным кодам клавиш, а не по символу.
+
 ## Мобильный доступ и Tailscale
 
 Android-приложение в `android/` — нативный пульт (чат, голосовой ввод,
@@ -473,7 +476,7 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 ## Разработка
 
 ```powershell
-# Тесты (673 passed, 76 subtests)
+# Тесты (687 passed, 76 subtests)
 .\.venv\Scripts\python.exe -m pytest tests -q
 
 # Покрытие
@@ -545,7 +548,7 @@ android/          # нативное Android-приложение (2.8)
 config/           # config.example.json
 docs/             # планы, релиз-ноты, ассеты
 scripts/          # install / start / build / doctor
-tests/            # pytest, 673 теста
+tests/            # pytest, 687 тестов
 plugins/          # пользовательские плагины
 launcher_web.py   # HUD + backend
 launcher.py       # Tkinter fallback

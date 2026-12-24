@@ -1271,11 +1271,6 @@ class MiniWindowController:
     def _start_hotkeys(self):
         if self._hotkey_listener is not None:
             return
-        try:
-            from pynput import keyboard
-        except Exception as error:
-            log.info(f"[MINI] Горячие клавиши недоступны: {error}")
-            return
         handlers = {}
 
         def toggle():
@@ -1303,13 +1298,15 @@ class MiniWindowController:
         if not handlers:
             return
         try:
-            listener = keyboard.GlobalHotKeys(handlers)
-            listener.daemon = True
-            listener.start()
+            from app.hotkeys import HotkeyListener
+
+            listener = HotkeyListener(handlers)
+            if not listener.start():
+                return
             self._hotkey_listener = listener
             log.info(
                 "[MINI] Горячие клавиши: "
-                + ", ".join(sorted(handlers))
+                + ", ".join(sorted(listener.combinations))
             )
         except Exception as error:
             log.info(f"[MINI] Не удалось включить горячие клавиши: {error}")
@@ -1538,11 +1535,6 @@ class MiniWindowManager:
     def _start_hotkeys(self):
         if self._hotkey_listener is not None:
             return
-        try:
-            from pynput import keyboard
-        except Exception as error:
-            log.info(f"[MINI] Горячие клавиши недоступны: {error}")
-            return
 
         def toggle():
             self.toggle()
@@ -1570,13 +1562,15 @@ class MiniWindowManager:
         if not handlers:
             return
         try:
-            listener = keyboard.GlobalHotKeys(handlers)
-            listener.daemon = True
-            listener.start()
+            from app.hotkeys import HotkeyListener
+
+            listener = HotkeyListener(handlers)
+            if not listener.start():
+                return
             self._hotkey_listener = listener
             log.info(
                 "[MINI] Горячие клавиши: "
-                + ", ".join(sorted(handlers))
+                + ", ".join(sorted(listener.combinations))
             )
         except Exception as error:
             log.info(f"[MINI] Не удалось включить горячие клавиши: {error}")

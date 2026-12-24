@@ -147,7 +147,7 @@ class SafetyManager:
                 f"{self.emergency_hotkey}."
             )
         try:
-            from pynput import keyboard
+            from app.hotkeys import HotkeyListener
         except Exception as error:
             return f"Глобальная горячая клавиша недоступна: {error}"
 
@@ -160,11 +160,12 @@ class SafetyManager:
                     pass
 
         try:
-            listener = keyboard.GlobalHotKeys(
-                {self.emergency_hotkey: callback}
-            )
-            listener.daemon = True
-            listener.start()
+            listener = HotkeyListener({self.emergency_hotkey: callback})
+            if not listener.start():
+                return (
+                    "Не удалось включить горячую клавишу "
+                    f"{self.emergency_hotkey}."
+                )
         except Exception as error:
             return f"Не удалось включить горячую клавишу: {error}"
 
