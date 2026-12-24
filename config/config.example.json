@@ -33,6 +33,8 @@
     "groq_model": "whisper-large-v3",
     "deepseek_api_key": "",
     "deepseek_model": "deepseek-chat",
+    "opencode_api_key": "",
+    "opencode_model": "beam-contributor",
     "stt_prompt": "Джарвис, открой браузер. Джарвис, статус систем. Джарвис, VS Code. Джарвис, Copilot. Джарвис, который час.",
     "stt_language": "ru",
     "stt_noise_adapt_k": 3.0,

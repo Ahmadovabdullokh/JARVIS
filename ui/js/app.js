@@ -226,8 +226,10 @@
     setUserPrefs: byId("set-user-prefs"),
     setUserDeepseek: byId("set-user-deepseek"),
     setUserGroq: byId("set-user-groq"),
+    setUserOpencode: byId("set-user-opencode"),
     setUserDeepseekStatus: byId("set-user-deepseek-status"),
     setUserGroqStatus: byId("set-user-groq-status"),
+    setUserOpencodeStatus: byId("set-user-opencode-status"),
     setUserSave: byId("set-user-save"),
     profileNew: byId("profile-new"),
     profileOnboarding: byId("profile-onboarding"),
@@ -242,8 +244,10 @@
     onboardPrefs: byId("onboard-prefs"),
     onboardDeepseek: byId("onboard-deepseek"),
     onboardGroq: byId("onboard-groq"),
+    onboardOpencode: byId("onboard-opencode"),
     onboardDeepseekStatus: byId("onboard-deepseek-status"),
     onboardGroqStatus: byId("onboard-groq-status"),
+    onboardOpencodeStatus: byId("onboard-opencode-status"),
     onboardingHint: byId("onboarding-hint"),
     onboardingCancel: byId("onboarding-cancel"),
     onboardingFinish: byId("onboarding-finish"),
@@ -567,9 +571,11 @@
     if (els.setUserPrefs) els.setUserPrefs.value = profile.preferences || "";
     if (els.setUserDeepseek) els.setUserDeepseek.value = "";
     if (els.setUserGroq) els.setUserGroq.value = "";
+    if (els.setUserOpencode) els.setUserOpencode.value = "";
     const keys = (profile && profile.api_keys) || {};
     setKeyStatusLine(els.setUserDeepseekStatus, keys.deepseek);
     setKeyStatusLine(els.setUserGroqStatus, keys.groq);
+    setKeyStatusLine(els.setUserOpencodeStatus, keys.opencode);
     if (els.setUserGender) {
       const gender = els.setUserGender.value || "unspecified";
       if (els.setUserAddress) {
@@ -610,6 +616,7 @@
     const keys = (profile && profile.api_keys) || {};
     setKeyStatusLine(els.onboardDeepseekStatus, keys.deepseek);
     setKeyStatusLine(els.onboardGroqStatus, keys.groq);
+    setKeyStatusLine(els.onboardOpencodeStatus, keys.opencode);
   }
 
   function updateOnboardAddressHint() {
@@ -652,6 +659,7 @@
     }
     if (els.onboardDeepseek) els.onboardDeepseek.value = "";
     if (els.onboardGroq) els.onboardGroq.value = "";
+    if (els.onboardOpencode) els.onboardOpencode.value = "";
     setOnboardingStatus(creating ? null : profile);
     updateOnboardAddressHint();
     if (els.onboardingCancel) els.onboardingCancel.hidden = required;
@@ -682,6 +690,7 @@
     state.onboardingMode = "";
     if (els.onboardDeepseek) els.onboardDeepseek.value = "";
     if (els.onboardGroq) els.onboardGroq.value = "";
+    if (els.onboardOpencode) els.onboardOpencode.value = "";
   }
 
   function maybeShowOnboarding() {
@@ -708,8 +717,12 @@
       ? els.onboardDeepseek.value.trim()
       : "";
     const groq = els.onboardGroq ? els.onboardGroq.value.trim() : "";
+    const opencode = els.onboardOpencode
+      ? els.onboardOpencode.value.trim()
+      : "";
     if (deepseek) payload.deepseek_api_key = deepseek;
     if (groq) payload.groq_api_key = groq;
+    if (opencode) payload.opencode_api_key = opencode;
     if (state.onboardingMode === "new") payload.new_profile = true;
     return payload;
   }
@@ -733,6 +746,7 @@
       if (els.onboarding) els.onboarding.classList.add("hidden");
       if (els.onboardDeepseek) els.onboardDeepseek.value = "";
       if (els.onboardGroq) els.onboardGroq.value = "";
+      if (els.onboardOpencode) els.onboardOpencode.value = "";
       toast((data && data.message) || "Профиль сохранён.", "success");
     } catch (error) {
       const message =
@@ -774,8 +788,12 @@
       ? els.setUserDeepseek.value.trim()
       : "";
     const groq = els.setUserGroq ? els.setUserGroq.value.trim() : "";
+    const opencode = els.setUserOpencode
+      ? els.setUserOpencode.value.trim()
+      : "";
     if (deepseek) payload.deepseek_api_key = deepseek;
     if (groq) payload.groq_api_key = groq;
+    if (opencode) payload.opencode_api_key = opencode;
     return payload;
   }
 

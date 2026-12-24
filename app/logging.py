@@ -28,6 +28,7 @@ _SECRET_PATTERNS = (
     (re.compile(r"(?i)(authorization:\s*bearer\s+)\S+"), r"\1***"),
     (re.compile(r"(?i)(jarvis_token=)[^;\s\"']+"), r"\1***"),
     (re.compile(r"\b(?:sk|gsk)[-_][A-Za-z0-9_-]{16,}\b"), "***"),
+    (re.compile(r"\boc_sk_[A-Za-z0-9_-]{8,}\b"), "***"),
     # Токен Telegram в URL /bot<id>:<secret>/... — перед цифрами стоит
     # слово "bot", поэтому \b здесь не срабатывает.
     (re.compile(r"(?<!\d)\d{8,12}:[A-Za-z0-9_-]{30,}\b"), "***"),

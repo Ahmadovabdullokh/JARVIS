@@ -166,6 +166,9 @@ def normalize_profile(raw, profile_id=None):
             "groq": _clean_line(
                 keys.get("groq") or raw.get("groq_api_key"), 256
             ),
+            "opencode": _clean_line(
+                keys.get("opencode") or raw.get("opencode_api_key"), 256
+            ),
         },
         "created_at": float(raw.get("created_at") or 0.0),
         "updated_at": float(raw.get("updated_at") or 0.0),
@@ -282,7 +285,7 @@ def save_profile(
             merged[key] = payload.get(key)
 
     keys = dict(_as_dict(existing.get("api_keys")))
-    for provider in ("deepseek", "groq"):
+    for provider in ("deepseek", "groq", "opencode"):
         if payload.get(f"clear_{provider}_api_key"):
             keys[provider] = ""
         new_key = str(payload.get(f"{provider}_api_key") or "").strip()
@@ -383,7 +386,7 @@ def public_profile(
     )
     resolved_keys = _as_dict(resolved_keys)
     keys_public = {}
-    for provider in ("deepseek", "groq"):
+    for provider in ("deepseek", "groq", "opencode"):
         value = resolved_keys.get(provider)
         if value is None:
             value = _as_dict(profile.get("api_keys")).get(provider, "")

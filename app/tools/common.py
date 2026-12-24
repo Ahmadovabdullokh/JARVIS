@@ -25,6 +25,7 @@ def optional_import(module_name):
 SECRET_ENV_NAMES = {
     "DEEPSEEK_API_KEY",
     "GROQ_API_KEY",
+    "OPENCODE_API_KEY",
     "JARVIS_REMOTE_TOKEN",
     "JARVIS_TELEGRAM_BOT_TOKEN",
     "JARVIS_TELEGRAM_CHAT_ID",

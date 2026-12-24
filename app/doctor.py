@@ -123,17 +123,50 @@ def run_checks(online=False):
         if isinstance(config.get("llm"), dict)
         else {}
     )
-    provider = str(llm_config.get("provider", "deepseek")).lower()
+    provider = str(
+        llm_config.get("provider")
+        or config.get("llm_provider")
+        or "deepseek"
+    ).strip().lower()
+    provider = {
+        "deep-seek": "deepseek",
+        "deepseek-ai": "deepseek",
+        "open-code": "opencode",
+        "opencode-go": "opencode",
+        "opencode_go": "opencode",
+    }.get(provider, provider)
+    profile_keys = {}
+    try:
+        from app import user_profiles
+
+        profile_keys = (
+            user_profiles.get_active_profile(config).get("api_keys") or {}
+        )
+    except Exception:
+        profile_keys = {}
     deepseek_api_key = (
-        llm_config.get("api_key")
-        or os.getenv("DEEPSEEK_API_KEY")
+        (profile_keys.get("deepseek") if provider == "deepseek" else "")
+        or ((llm_config.get("api_key") or "") if provider == "deepseek" else "")
         or config.get("deepseek_api_key")
+        or os.getenv("DEEPSEEK_API_KEY")
+        or ((os.getenv("LLM_API_KEY") or "") if provider == "deepseek" else "")
         or ""
     )
-    llm_local = bool(
-        provider == "ollama"
-        or llm_config.get("base_url")
+    opencode_api_key = (
+        (profile_keys.get("opencode") if provider == "opencode" else "")
+        or ((llm_config.get("api_key") or "") if provider == "opencode" else "")
+        or config.get("opencode_api_key")
+        or os.getenv("OPENCODE_API_KEY")
+        or ((os.getenv("LLM_API_KEY") or "") if provider == "opencode" else "")
+        or ""
     )
+    base_url_text = str(llm_config.get("base_url") or "").strip()
+    if provider == "opencode":
+        llm_local = bool(
+            base_url_text and "opencode.ai" not in base_url_text.lower()
+        )
+    else:
+        llm_local = bool(provider == "ollama" or base_url_text)
 
     stt_local = bool(config.get("stt_local_model"))
     checks.append(
@@ -149,16 +182,25 @@ def run_checks(online=False):
             "в config.json.",
         )
     )
+    if provider == "groq":
+        llm_api_key = groq_api_key
+        llm_key_name = "GROQ_API_KEY"
+    elif provider == "opencode":
+        llm_api_key = opencode_api_key
+        llm_key_name = "OPENCODE_API_KEY"
+    else:
+        llm_api_key = deepseek_api_key
+        llm_key_name = "DEEPSEEK_API_KEY"
     checks.append(
         _check(
-            "DEEPSEEK_API_KEY (LLM)",
-            bool(deepseek_api_key) or llm_local,
+            f"{llm_key_name} (LLM)",
+            bool(llm_api_key) or llm_local,
             (
                 "ключ найден"
-                if deepseek_api_key
+                if llm_api_key
                 else "не нужен: выбран локальный LLM-эндпоинт"
             ),
-            "Добавьте DEEPSEEK_API_KEY в .env или llm.api_key "
+            f"Добавьте {llm_key_name} в .env или llm.api_key "
             "в config.json.",
         )
     )
@@ -361,7 +403,32 @@ def run_checks(online=False):
             proxy.refresh()
         except Exception:
             pass
-        if deepseek_api_key and not llm_local:
+        if provider == "opencode":
+            if opencode_api_key and not llm_local:
+                if base_url_text:
+                    models_url = (
+                        base_url_text.rsplit("/chat/completions", 1)[0]
+                        .rstrip("/")
+                        + "/models"
+                    )
+                else:
+                    models_url = "https://opencode.ai/inference/go/v1/models"
+                checks.append(
+                    _http_check(
+                        "OpenCode API (онлайн)",
+                        models_url,
+                        {
+                            "Authorization": f"Bearer {opencode_api_key}",
+                            "User-Agent": (
+                                "JARVIS/2.0 "
+                                "(+https://github.com/Ahmadovabdullokh/JARVIS)"
+                            ),
+                            "x-opencode-session": "jarvis-doctor",
+                        },
+                        "Проверьте OPENCODE_API_KEY и доступ к сети.",
+                    )
+                )
+        elif deepseek_api_key and not llm_local:
             llm_url = str(
                 llm_config.get("base_url")
                 or "https://api.deepseek.com/chat/completions"

@@ -239,9 +239,12 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 ```text
 DEEPSEEK_API_KEY=ваш_ключ_deepseek
 GROQ_API_KEY=ваш_ключ_groq
+OPENCODE_API_KEY=ваш_ключ_opencode
 ```
 
 - `DEEPSEEK_API_KEY` — чат, агент, режим кода и ответы в живых звонках.
+- `OPENCODE_API_KEY` — альтернативный LLM-провайдер OpenCode Go
+  (`llm.provider = "opencode"`, модель по умолчанию `beam-contributor`).
 - `GROQ_API_KEY` — распознавание речи на ПК и анализ экрана. Без него можно
   использовать локальную STT-модель; звонки с телефона всё равно работают
   через системный `SpeechRecognizer`.

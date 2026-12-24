@@ -627,6 +627,11 @@
                 <input id="set-user-groq" class="input" type="password" autocomplete="new-password" placeholder="Оставить как есть">
               </label>
               <p class="camera-hint" id="set-user-groq-status"></p>
+              <label class="field">
+                <span>OpenCode API key</span>
+                <input id="set-user-opencode" class="input" type="password" autocomplete="new-password" placeholder="Оставить как есть">
+              </label>
+              <p class="camera-hint" id="set-user-opencode-status"></p>
               <div class="camera-actions profile-actions">
                 <button class="primary-button" id="set-user-save" type="button">Сохранить профиль</button>
                 <button class="ghost-button" id="profile-new" type="button">Новый профиль</button>
@@ -880,7 +885,7 @@
 
         <section class="onboarding-section">
           <h2>API-ключи пользователя</h2>
-          <p class="onboarding-hint">DeepSeek — чат, задачи и код-агент. Groq — голосовой ввод, звонки и зрение. Ключи хранятся локально в config.json и не отправляются на телефон.</p>
+          <p class="onboarding-hint">DeepSeek — чат, задачи и код-агент. Groq — голосовой ввод, звонки и зрение. OpenCode — альтернативный провайдер LLM. Ключи хранятся локально в config.json и не отправляются на телефон.</p>
           <div class="onboarding-row">
             <label class="field">
               <span>DeepSeek API key</span>
@@ -890,9 +895,14 @@
               <span>Groq API key</span>
               <input id="onboard-groq" class="input" type="password" autocomplete="new-password" placeholder="gsk_…">
             </label>
+            <label class="field">
+              <span>OpenCode API key</span>
+              <input id="onboard-opencode" class="input" type="password" autocomplete="new-password" placeholder="oc_sk_…">
+            </label>
           </div>
           <p class="onboarding-key-status" id="onboard-deepseek-status"></p>
           <p class="onboarding-key-status" id="onboard-groq-status"></p>
+          <p class="onboarding-key-status" id="onboard-opencode-status"></p>
           <p class="onboarding-hint">Если оставить поле пустым, уже сохранённый ключ не изменится.</p>
         </section>
       </div>
@@ -914,6 +924,6 @@
   <script src="js/theme.js?v=20261220b"></script>
   <script src="js/reactor.js?v=20261220b"></script>
   <script src="js/call.js?v=20261220b"></script>
-  <script src="js/app.js?v=20261221a"></script>
+  <script src="js/app.js?v=20261224a"></script>
 </body>
 </html>

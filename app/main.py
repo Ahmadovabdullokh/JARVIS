@@ -880,8 +880,12 @@ def initialize():
         )
 
     if not llm_config["api_key"] and not llm_config["base_url"]:
+        provider_env = {
+            "opencode": "OPENCODE_API_KEY",
+            "groq": "GROQ_API_KEY",
+        }.get(llm_config["provider"], "DEEPSEEK_API_KEY")
         log.info(
-            "[JARVIS] LLM отключена: укажите DEEPSEEK_API_KEY "
+            f"[JARVIS] LLM отключена: укажите {provider_env} "
             "в .env."
         )
 
@@ -1345,9 +1349,13 @@ def process_command(
     # --------------------------------------------------------
 
     if not llm.use_llm:
+        provider_env = {
+            "opencode": "OPENCODE_API_KEY",
+            "groq": "GROQ_API_KEY",
+        }.get(getattr(llm, "provider", "deepseek"), "DEEPSEEK_API_KEY")
         message = (
             "Не удалось обработать команду. Языковая модель "
-            "отключена. Проверьте DEEPSEEK_API_KEY в .env."
+            f"отключена. Проверьте {provider_env} в .env."
         )
         finish_trace(message, "disabled")
         respond(message)

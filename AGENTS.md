@@ -379,6 +379,12 @@ WinForms, из-за чего импорт модуля падал. Патч об
 - `LLMClient.ask_stream()` — SSE-стриминг для режима чата;
   `assistant_partial` события → стрим-пузырь в `ui/js/app.js`.
 - Circuit breaker в `LLMClient._circuit` (3 сбоя → 300 c паузы).
+- Провайдер `opencode` (`OPENCODE_API_KEY`): OpenCode Go, OpenAI-совместимый
+  эндпоинт `https://opencode.ai/inference/go/openai/v1/chat/completions`,
+  модель по умолчанию `beam-contributor`. Алиасы: `opencode-go`,
+  `open-code`, `opencode_go`. Для запросов к `opencode.ai` клиент шлёт
+  `User-Agent` JARVIS и `x-opencode-session`; базовый URL можно указывать
+  без `/chat/completions` — он дополнится автоматически.
 - Секреты: keyring-сервис `jarvis` — fallback после env/config
   (`_keyring_secret` в `app/config.py`).
 
@@ -404,7 +410,7 @@ WinForms, из-за чего импорт модуля падал. Патч об
   `address` (пусто = авто по персонажу и полу: JARVIS — «сэр»/«госпожа»,
   Сакура — «сэмпай», Кира — «командир»; своё значение перекрывает всех),
   `preferences`, `style` (`auto`/`concise`/`detailed`/`friendly`/`formal`)
-  и `api_keys` (`deepseek`, `groq`).
+  и `api_keys` (`deepseek`, `groq`, `opencode`).
 - При первом запуске (активный профиль без `onboarding_completed`) HUD
   открывает полноэкранный `#onboarding` (`ui/css/onboarding.css`,
   `ui/js/app.js`): имя, пол, обращение, пожелания, стиль и API-ключи.

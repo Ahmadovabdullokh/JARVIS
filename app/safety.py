@@ -15,6 +15,7 @@ SECRET_KEY_RE = re.compile(
 
 SECRET_VALUE_RES = (
     re.compile(r"\b(gsk_[A-Za-z0-9_\-]{10,})\b"),
+    re.compile(r"\b(oc_sk_[A-Za-z0-9_\-]{10,})\b"),
     re.compile(r"\b(sk-[A-Za-z0-9_\-]{10,})\b"),
     re.compile(r"\b(Bearer\s+)[A-Za-z0-9._\-]{10,}", re.IGNORECASE),
     re.compile(r"(?<!\d)\d{8,12}:[A-Za-z0-9_\-]{30,}\b"),
@@ -51,14 +52,14 @@ def redact_secrets(text):
     )
     for pattern in SECRET_VALUE_RES:
         if pattern.groups:
-            text = pattern.sub(
-                lambda match: (
-                    match.group(1) + "***"
-                    if match.lastindex
-                    else "***"
-                ),
-                text,
-            )
+            def _replace(match):
+                whole = match.group(0)
+                first = match.group(1) or ""
+                if first and first != whole:
+                    return first + "***"
+                return "***"
+
+            text = pattern.sub(_replace, text)
         else:
             text = pattern.sub("***", text)
     return text

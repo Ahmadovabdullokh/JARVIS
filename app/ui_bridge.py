@@ -337,6 +337,11 @@ class UiBridge:
             else ""
         )
         groq_fallback = str(groq_config.get("api_key") or "")
+        opencode_fallback = (
+            str(llm_config.get("api_key") or "")
+            if llm_config.get("provider") == "opencode"
+            else ""
+        )
 
         items = []
         for profile_id in sorted(profiles):
@@ -351,6 +356,10 @@ class UiBridge:
                     "groq": (
                         profile["api_keys"].get("groq")
                         or groq_fallback
+                    ),
+                    "opencode": (
+                        profile["api_keys"].get("opencode")
+                        or opencode_fallback
                     ),
                 }
             items.append(

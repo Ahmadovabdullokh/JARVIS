@@ -22,7 +22,7 @@ from app.paths import (
 CHAT_MODES = ("chat", "tasks", "code")
 AUTONOMY_LEVELS = ("safe", "balanced", "full")
 CODE_BACKENDS = ("auto", "cli", "vscode", "deepseek")
-PROVIDERS = ("deepseek", "groq", "ollama")
+PROVIDERS = ("deepseek", "groq", "ollama", "opencode")
 
 DEFAULT_CONFIG = {
     "language": "ru",
@@ -419,7 +419,16 @@ def validate_config(config):
         check_type("safety", key, bool)
 
     llm = _as_dict(config.get("llm"))
-    provider = str(llm.get("provider") or "deepseek").lower()
+    provider = str(
+        llm.get("provider") or config.get("llm_provider") or "deepseek"
+    ).strip().lower()
+    provider = {
+        "deep-seek": "deepseek",
+        "deepseek-ai": "deepseek",
+        "open-code": "opencode",
+        "opencode-go": "opencode",
+        "opencode_go": "opencode",
+    }.get(provider, provider)
     if provider not in PROVIDERS:
         warnings.append(
             f"llm.provider: неизвестный провайдер {provider!r}; "
@@ -597,6 +606,9 @@ def get_llm_config(config: dict) -> dict:
     provider = {
         "deep-seek": "deepseek",
         "deepseek-ai": "deepseek",
+        "open-code": "opencode",
+        "opencode-go": "opencode",
+        "opencode_go": "opencode",
     }.get(provider, provider)
 
     profile_deepseek = user_profiles.active_api_key(config, "deepseek")
@@ -642,6 +654,26 @@ def get_llm_config(config: dict) -> dict:
             llm.get("base_url")
             or "http://localhost:11434/v1/chat/completions"
         )
+    elif provider == "opencode":
+        api_key = (
+            user_profiles.active_api_key(config, "opencode")
+            or llm.get("api_key")
+            or config.get("opencode_api_key")
+            or os.getenv("OPENCODE_API_KEY")
+            or _keyring_secret("opencode_api_key")
+            or ""
+        )
+        # В шаблоне config.json модель по умолчанию — deepseek-chat;
+        # при переключении провайдера на opencode она не подходит.
+        raw_model = str(llm.get("model") or "").strip()
+        if raw_model == "deepseek-chat":
+            raw_model = ""
+        model = (
+            raw_model
+            or str(config.get("opencode_model") or "").strip()
+            or "beam-contributor"
+        )
+        base_url = str(llm.get("base_url") or "")
     else:
         api_key = (
             user_profiles.active_api_key(config, provider)

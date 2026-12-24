@@ -2,6 +2,7 @@ import json
 import re
 import threading
 import time
+import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 import requests
@@ -46,13 +47,41 @@ PROVIDER_DEFAULTS = {
         "api_url": "http://localhost:11434/v1/chat/completions",
         "model": "qwen2.5:7b",
     },
+    # OpenCode Go (Console API): OpenAI-совместимый эндпоинт.
+    "opencode": {
+        "api_url": (
+            "https://opencode.ai/inference/go/openai/v1/chat/completions"
+        ),
+        "model": "beam-contributor",
+    },
 }
 
 PROVIDER_ALIASES = {
     "deep-seek": "deepseek",
     "deepseek-ai": "deepseek",
     "deepseek_api": "deepseek",
+    "open-code": "opencode",
+    "opencode-go": "opencode",
+    "opencode_go": "opencode",
+    "opencode_go_api": "opencode",
 }
+
+# OpenCode Go просит клиентов представляться собственным User-Agent
+# (а не именем HTTP-библиотеки) и присылать стабильный id беседы в
+# заголовке x-opencode-session для маршрутизации и кэширования.
+OPENCODE_USER_AGENT = "JARVIS/2.0 (+https://github.com/Ahmadovabdullokh/JARVIS)"
+
+
+def _normalize_provider_url(provider, url):
+    """Дополняет базовый URL OpenCode Go до chat/completions."""
+
+    url = str(url or "").strip()
+    if not url or provider != "opencode":
+        return url
+    trimmed = url.rstrip("/")
+    if trimmed.endswith("/v1"):
+        return trimmed + "/chat/completions"
+    return url
 
 # DeepSeek-V3.2 иногда возвращает вызов инструмента не в поле
 # tool_calls, а текстом в собственном DSML-формате:
@@ -196,6 +225,11 @@ class LLMClient:
         self.retry_backoff = max(0.0, float(retry_backoff or 0.0))
         self.session_store = session_store
         self.session_id = session_id
+        self.opencode_session = (
+            f"jarvis-{session_id}"
+            if session_id
+            else f"jarvis-{uuid.uuid4().hex[:16]}"
+        )
         self.parallel_tool_calls = bool(parallel_tool_calls)
         self.tracer = tracer
         self.untrusted_tool_names = set(
@@ -208,12 +242,13 @@ class LLMClient:
             provider,
             PROVIDER_DEFAULTS["deepseek"],
         )
+        explicit_base = _normalize_provider_url(provider, base_url)
         self.provider = provider
         self.label = provider.upper()
-        self.api_url = str(base_url or defaults["api_url"]).strip()
+        self.api_url = explicit_base or defaults["api_url"]
         self.model = str(model or defaults["model"]).strip()
         self.allow_without_key = (
-            provider == "ollama" or bool(base_url)
+            provider == "ollama" or bool(explicit_base)
         )
         self.fallback_api_url = str(fallback_base_url or "").strip()
         self.fallback_model = str(fallback_model or "").strip()
@@ -265,7 +300,7 @@ class LLMClient:
             normalized, PROVIDER_DEFAULTS["deepseek"]
         )
         explicit_base = (
-            str(base_url or "").strip()
+            _normalize_provider_url(normalized, base_url)
             if base_url is not None
             else ""
         )
@@ -333,11 +368,15 @@ class LLMClient:
         else:
             time.sleep(seconds)
 
-    def _headers(self, api_key=None):
+    def _headers(self, api_key=None, api_url=None):
         headers = {"Content-Type": "application/json"}
         key = api_key if api_key is not None else self.api_key
         if key:
             headers["Authorization"] = f"Bearer {key}"
+        target = str(api_url or self.api_url or "").lower()
+        if "opencode.ai" in target:
+            headers["User-Agent"] = OPENCODE_USER_AGENT
+            headers["x-opencode-session"] = self.opencode_session
         return headers
 
     @staticmethod
@@ -347,6 +386,9 @@ class LLMClient:
                 "HTTP 401: неверный или просроченный API-ключ."
             )
         if status_code == 403:
+            lowered = str(text or "").lower()
+            if "region" in lowered or "not available in your country" in lowered:
+                return "HTTP 403: модель недоступна в вашем регионе."
             return (
                 "HTTP 403: доступ запрещён. Проверьте ключ, права "
                 "и выбранную модель."
@@ -391,7 +433,7 @@ class LLMClient:
             label = f"{self.label} FALLBACK"
         response = _http_session().post(
             api_url,
-            headers=self._headers(api_key),
+            headers=self._headers(api_key, api_url),
             json=payload,
             timeout=self.request_timeout,
         )
@@ -962,7 +1004,7 @@ class LLMClient:
         try:
             response = _http_session().post(
                 api_url,
-                headers=self._headers(api_key),
+                headers=self._headers(api_key, api_url),
                 json=payload,
                 timeout=self.request_timeout,
                 stream=True,
