@@ -18,7 +18,7 @@
   <img src="https://img.shields.io/badge/Python-3.11%20%7C%203.12%20%7C%203.13-3776AB?logo=python&logoColor=white" alt="Python">
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white" alt="Windows">
   <img src="https://img.shields.io/badge/Android-2.8%20(versionCode%2010)-3DDC84?logo=android&logoColor=white" alt="Android">
-  <img src="https://img.shields.io/badge/LLM-DeepSeek%20%7C%20Ollama-4B32C3" alt="LLM">
+  <img src="https://img.shields.io/badge/LLM-OpenCode%20Go%20%7C%20DeepSeek%20%7C%20Ollama-4B32C3" alt="LLM">
 </p>
 
 <p align="center">
@@ -58,7 +58,7 @@
 
 - При первом запуске открывается экран настройки под пользователя: как к
   вам обращаться, имя, пол (мужской / женский / не указывать), пожелания
-  к общению, стиль ответов и API-ключи **DeepSeek** и **Groq**.
+  к общению, стиль ответов и API-ключи **DeepSeek**, **Groq** и **OpenCode**.
 - Профилей может быть несколько: активный переключается в
   **Настройки → Профиль пользователя**, там же можно создать новый профиль,
   удалить старый или заново открыть мастер настройки.
@@ -70,6 +70,33 @@
 - API-ключи профиля хранятся локально в `config/config.json` (в интерфейсе
   и на телефоне показываются только маска и признак «сохранён»),
   применяются без перезапуска JARVIS и имеют приоритет над `.env`.
+
+## Озвучка (TTS)
+
+JARVIS озвучивает ответы **бесплатно** через **Edge TTS** — нейросетевые
+голоса Microsoft (пакет `edge-tts`). Платные TTS-сервисы не используются.
+LLM (Beam Contributor, DeepSeek и др.) генерирует только текст, а голос
+синтезирует Edge TTS; при сбое сети срабатывает офлайн-фолбэк `pyttsx3`.
+
+| Персонаж | Голос Edge TTS | Pitch | Rate |
+| --- | --- | --- | --- |
+| **JARVIS** | `en-US-BrianMultilingualNeural` | `-12Hz` | 175 |
+| **Сакура** | `en-US-AvaMultilingualNeural` | `+25Hz` | 185 |
+| **Кира** | `en-US-EmmaMultilingualNeural` | `+10Hz` | 180 |
+
+- Мультиязычные голоса (`MultilingualNeural`) читают русский текст; родные
+  голоса Edge `ru-RU-SvetlanaNeural` и `ru-RU-DmitryNeural` сейчас отдают
+  `NoAudioReceived` и отключены в `BLOCKED_VOICES`.
+- Голос и манера речи настраиваются в секции `tts` файла
+  `config/config.json` (или полями `tts_voice`, `tts_voices`, `tts_pitch`,
+  `tts_rate`): `voice` — основной голос, `voices` — запасные (перебираются
+  по порядку), `pitch` — сдвиг тона (`+10Hz`, `-12Hz`), `rate` — скорость
+  (175 — обычная, значение переводится в проценты), `gender` — `male` или
+  `female`, `output_device` — устройство вывода, `fallback_voices` —
+  дополнительные запасные голоса.
+- Смена персонажа в HUD применяет его голос на лету; при желании можно
+  вручную прописать в `tts` любой из доступных голосов Edge (список:
+  `edge-tts --list-voices`), например более спокойный Ava `+10Hz` для Сакуры.
 
 ## Персонажи и характеры
 
@@ -133,9 +160,9 @@
 
 | Направление | Что умеет JARVIS |
 | --- | --- |
-| 🎙 **Голос** | Распознавание речи через Groq Whisper или локальный `faster-whisper`, озвучка Edge TTS, прерывание речи голосом, офлайн-fallback `pyttsx3`. |
+| 🎙 **Голос** | Распознавание речи через Groq Whisper или локальный `faster-whisper`, бесплатная озвучка Edge TTS (без платных TTS), прерывание речи голосом, офлайн-fallback `pyttsx3`. |
 | 🖥 **Управление ПК** | **448 инструментов в 22 категориях**: файлы, процессы, окна, приложения, ввод, экран, сеть, Office, безопасность, железо, автоматизация. |
-| 🤖 **Кодинг-агент** | Автономный DeepSeek-агент: план, чтение проекта, правки файлов, git, запуск тестов и проверок. Режимы «Просто чат», «Простые задачи», «Код». |
+| 🤖 **Кодинг-агент** | Автономный LLM-агент (OpenCode Go / DeepSeek): план, чтение проекта, правки файлов, git, запуск тестов и проверок. Режимы «Просто чат», «Простые задачи», «Код». |
 | 🧠 **Память и знания** | Факты и профиль пользователя, безопасная очистка с предпросмотром и бэкапом, история сессий в SQLite FTS5, RAG по локальным документам, умный контекст. |
 | 🪟 **Мини-ассистент** | Плавающая кнопка поверх окон: объяснить экран, прочитать страницу, кратко пересказать, перевести. OCR + vision + UIA + Playwright. |
 | 📞 **Звонки 2.0** | Живые голосовые звонки телефон ↔ ПК, звонки-уведомления, рингтон, экран вызова, ответ/отклонение, озвучка голосом персонажа. |
@@ -191,7 +218,7 @@ flowchart LR
     HUD --> BR["UiBridge · RPC"]
     BR --> AG["PCAgent + Safety"]
     AG --> TL["448 инструментов"]
-    AG --> LLM["DeepSeek / Ollama"]
+    AG --> LLM["OpenCode Go / DeepSeek / Ollama"]
     BR --> CH["Персонажи · темы · TTS"]
     BR --> STT["Groq Whisper / faster-whisper"]
     BR --> CALL["CallService · живые звонки"]
@@ -216,9 +243,10 @@ flowchart LR
 | Данные | `app/sessions.py`, `app/memory.py`, `app/rag.py` | SQLite FTS5, память, RAG |
 | Мобильный | `android/` | Java, CameraX, ZXing, foreground-сервис, экран звонка |
 
-**Стек:** Python 3.11–3.13 · pywebview + WebView2 · pythonnet · DeepSeek / Ollama ·
-Groq Whisper · Edge TTS · MediaPipe · OpenCV · SQLite FTS5 · Tailscale ·
-PyInstaller + Inno Setup · Android Java + CameraX.
+**Стек:** Python 3.11–3.13 · pywebview + WebView2 · pythonnet ·
+OpenCode Go / DeepSeek / Ollama · Groq Whisper · Edge TTS · MediaPipe ·
+OpenCV · SQLite FTS5 · Tailscale · PyInstaller + Inno Setup ·
+Android Java + CameraX.
 
 ## Быстрый старт
 
@@ -243,10 +271,18 @@ OPENCODE_API_KEY=ваш_ключ_opencode
 ```
 
 - `DEEPSEEK_API_KEY` — чат, агент, режим кода и ответы в живых звонках.
-- `OPENCODE_API_KEY` — альтернативный LLM-провайдер OpenCode Go
-  (`llm.provider = "opencode"`, модель по умолчанию `beam-contributor`).
-  Для режима кода можно задать отдельную модель: `code.model` в
-  `config/config.json` (пусто — используется `llm.model`).
+- `OPENCODE_API_KEY` — LLM-провайдер OpenCode Go (`llm.provider = "opencode"`,
+  ключ из OpenCode Console формата `oc_sk_…`). Модель по умолчанию —
+  `beam-contributor` (Beam Contributor); для режима кода можно задать
+  отдельную модель через `code.model`, например `iceman-contributor-free`
+  (пусто — используется `llm.model`). Это бесплатные модели OpenCode Go,
+  для них в **OpenCode Console → Settings → Privacy** должно быть включено
+  разрешение **«Allow paid endpoints that train on request data»** (запросы
+  к ним используются для обучения модели). Beam Contributor также недоступен
+  в ряде стран (включая РФ) — нужен прокси/VPN; JARVIS автоматически
+  подхватывает живой системный прокси. Если основная модель недоступна,
+  срабатывает резервная (`llm.fallback_base_url`, `llm.fallback_model`,
+  например `deepseek-v4.1-flash` на том же эндпоинте OpenCode Go).
 - `GROQ_API_KEY` — распознавание речи на ПК и анализ экрана. Без него можно
   использовать локальную STT-модель; звонки с телефона всё равно работают
   через системный `SpeechRecognizer`.
@@ -308,7 +344,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -WithPlaywright
 | --- | --- |
 | **Просто чат** | Беседа без действий на ПК. |
 | **Простые задачи** | Обычный агент с инструментами и подтверждениями. |
-| **Код** | Автономный DeepSeek-агент: читает проект, правит файлы, запускает тесты и проверки. |
+| **Код** | Автономный LLM-агент: читает проект, правит файлы, запускает тесты; модель — `code.model` (если задана) или `llm.model`. |
 
 Режим применяется к тексту и голосу и сохраняется в `chat_mode`.
 
@@ -406,14 +442,14 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 
 | Секция | За что отвечает |
 | --- | --- |
-| `llm` | Провайдер, модель, ключ, таймауты, retry/fallback, Ollama |
-| `stt` / `tts` | Распознавание и синтез речи, голос, устройства вывода |
+| `llm` | Провайдер (`deepseek` / `groq` / `ollama` / `opencode`), модель, ключ, таймауты, retry/fallback |
+| `stt` / `tts` | Распознавание речи и бесплатный Edge TTS: голос, `pitch`/`rate`, запасные голоса, устройство вывода |
 | `persona` | Активный персонаж, имя, обращение, характер, язык |
 | `calls` | Звонки: аудио, рингтон, вибрация, таймауты, уведомления |
 | `remote` | Хост, токен, read-only, allowed_methods, Tailscale, туннель |
 | `agent` / `safety` | Автономность, таймауты, политики, подтверждения, аудит |
 | `tools` | Категории, отключённые инструменты, лимиты схем |
-| `code` | Проект, backend, лимиты шагов, autopilot, git-write |
+| `code` | Проект, backend, модель (`code.model`), лимиты шагов, autopilot, git-write |
 | `camera` / `gestures` | Источник камеры, качество, MediaPipe, профили жестов |
 | `screen_assistant` | Мини-ассистент, OCR, страницы, приватность |
 | `memory` / `performance` | Размер памяти, профиль low/standard/high |
@@ -437,7 +473,7 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 ## Разработка
 
 ```powershell
-# Тесты (592 passed, 73 subtests)
+# Тесты (673 passed, 76 subtests)
 .\.venv\Scripts\python.exe -m pytest tests -q
 
 # Покрытие
@@ -509,7 +545,7 @@ android/          # нативное Android-приложение (2.8)
 config/           # config.example.json
 docs/             # планы, релиз-ноты, ассеты
 scripts/          # install / start / build / doctor
-tests/            # pytest, 592 теста
+tests/            # pytest, 673 теста
 plugins/          # пользовательские плагины
 launcher_web.py   # HUD + backend
 launcher.py       # Tkinter fallback
@@ -529,8 +565,14 @@ launcher.py       # Tkinter fallback
 ## Известные ограничения
 
 - Проект ориентирован на **Windows 10/11**; macOS и Linux не поддерживаются.
-- Для чата и кодинг-агента нужен ключ DeepSeek (или совместимый локальный
-  эндпоинт).
+- Для чата и кодинг-агента нужен ключ LLM-провайдера: OpenCode Go
+  (`OPENCODE_API_KEY`), DeepSeek (`DEEPSEEK_API_KEY`), Groq или совместимый
+  локальный эндпоинт (Ollama). Beam Contributor из OpenCode Go требует
+  прокси/VPN в разрешённом регионе и включённого разрешения на обучение в
+  настройках приватности OpenCode Console.
+- Озвучка использует только бесплатный Edge TTS; родные голоса Edge
+  `ru-RU-*` сейчас недоступны, поэтому применяются мультиязычные нейроголоса
+  Microsoft (см. раздел «Озвучка (TTS)»).
 - Если `GROQ_API_KEY` недоступен (403), звонки с телефона продолжают работать
   через системный `SpeechRecognizer`; для голосового ввода на ПК обновите
   ключ Groq или настройте локальную STT-модель.
