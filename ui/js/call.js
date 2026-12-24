@@ -109,6 +109,19 @@
     }
   }
 
+  function unlockAudio() {
+    const ctx = state.audioCtx;
+    if (ctx && ctx.state === "suspended") {
+      try {
+        ctx.resume().catch(function () {});
+      } catch (error) {}
+    }
+  }
+
+  ["pointerdown", "keydown", "touchstart"].forEach(function (name) {
+    document.addEventListener(name, unlockAudio, { passive: true });
+  });
+
   function vibrate() {
     try {
       if (navigator.vibrate) {
@@ -245,6 +258,14 @@
     if (state.current && call && call.id && state.current.id !== call.id) {
       return;
     }
+    if (
+      state.mode === "ended" &&
+      (!call || !call.id || !state.current ||
+        state.current.id === call.id)
+    ) {
+      // Повторный sync/событие не должны перезапускать таймер скрытия.
+      return;
+    }
     const wasInCall = state.mode === "incall";
     stopRingtone();
     stopVibrate();
@@ -344,13 +365,20 @@
   async function endCurrent() {
     const call = state.current;
     if (!call || !call.id) return;
-    stopTimer();
     try {
-      await callAction("ended", call.id);
+      const result = await callAction("ended", call.id);
+      const finished = (result && result.call) || {};
+      showEnded({
+        id: call.id,
+        state: finished.state || "ended",
+      });
     } catch (error) {
-      /* событие call_ended всё равно придёт */
+      // Сервер не подтвердил завершение: не прячем оверлей, чтобы
+      // пользователь видел, что звонок ещё активен, и мог повторить.
+      // Таймер при этом продолжает идти (его остановит showEnded).
+      if (el.status) el.status.textContent = "Не удалось завершить звонок";
+      toast(error.message || "Не удалось завершить звонок.");
     }
-    showEnded({ id: call.id, state: "ended" });
   }
 
   // ------------------------------------------------------------------
@@ -398,20 +426,33 @@
   function sync(call) {
     if (!init()) return;
     if (!call) {
-      if (state.current && state.mode === "ringing") {
+      if (state.current && state.mode !== "ended") {
         showEnded({ id: state.current.id, state: "ended" });
       }
       return;
     }
     if (call.desktop === false) return;
     if (!state.current || state.current.id !== call.id) {
-      if (call.state === "ringing") showIncoming(call);
+      if (call.state === "ringing") {
+        showIncoming(call);
+      } else if (
+        call.state === "answered" &&
+        (call.answered_by === "desktop" || call.direction === "to_pc")
+      ) {
+        // После перезагрузки HUD восстанавливаем экран идущего звонка.
+        state.current = null;
+        showInCall(call);
+      }
       return;
     }
     if (call.state === "ringing" && state.mode !== "ringing") {
       showIncoming(call);
     } else if (call.state === "answered" && state.mode === "ringing") {
       answered(call);
+    } else if (call.state === "answered" && state.mode !== "incall") {
+      if (call.answered_by === "desktop") {
+        showInCall(call);
+      }
     } else if (call.state !== "ringing" && call.state !== "answered") {
       showEnded(call);
     }

@@ -261,39 +261,46 @@ def _loop(token):
     # Без backoff мёртвый прокси превращает long polling в шторм
     # запросов и записей в лог. 5 → 10 → 20 → 60 секунд.
     retry_delay = 5.0
-    while not _stop.is_set():
-        try:
-            response = requests.get(
-                url,
-                params={
-                    "offset": offset,
-                    "timeout": 25,
-                    "allowed_updates": '["message"]',
-                },
-                timeout=35,
-            )
-            data = response.json()
-        except Exception as error:
-            log.info(
-                f"[TELEGRAM] getUpdates: "
-                f"{type(error).__name__}: {error}"
-            )
-            _stop.wait(retry_delay)
-            retry_delay = min(60.0, retry_delay * 2.0)
-            continue
+    try:
+        while not _stop.is_set():
+            try:
+                response = requests.get(
+                    url,
+                    params={
+                        "offset": offset,
+                        "timeout": 25,
+                        "allowed_updates": '["message"]',
+                    },
+                    timeout=(5, 35),
+                )
+                data = response.json()
+            except Exception as error:
+                log.info(
+                    f"[TELEGRAM] getUpdates: "
+                    f"{type(error).__name__}: {error}"
+                )
+                _stop.wait(retry_delay)
+                retry_delay = min(60.0, retry_delay * 2.0)
+                continue
 
-        if not data.get("ok"):
-            description = str(data.get("description") or "")
-            log.info("[TELEGRAM] getUpdates отклонён: %s", description)
-            _stop.wait(retry_delay)
-            retry_delay = min(60.0, retry_delay * 2.0)
-            continue
+            if not data.get("ok"):
+                description = str(data.get("description") or "")
+                log.info("[TELEGRAM] getUpdates отклонён: %s", description)
+                _stop.wait(retry_delay)
+                retry_delay = min(60.0, retry_delay * 2.0)
+                continue
 
-        retry_delay = 5.0
-        for update in data.get("result") or []:
-            offset = max(offset, int(update.get("update_id", 0)) + 1)
-            _save_offset(offset)
-            _handle_update(update)
+            retry_delay = 5.0
+            for update in data.get("result") or []:
+                if _stop.is_set():
+                    break
+                offset = max(offset, int(update.get("update_id", 0)) + 1)
+                _save_offset(offset)
+                _handle_update(update)
+    finally:
+        # Лок держим до реального выхода потока: иначе второй процесс
+        # запустит бота, пока старый ещё висит в getUpdates.
+        _release_lock()
 
 
 def start():
@@ -301,6 +308,9 @@ def start():
 
     global _thread
     if _thread is not None and _thread.is_alive():
+        if _stop.is_set():
+            log.info("[TELEGRAM] Бот ещё останавливается, запуск отложен.")
+            return False
         return True
     if not _enabled():
         return False
@@ -328,7 +338,13 @@ def stop():
     global _thread
     _stop.set()
     thread = _thread
-    _thread = None
     if thread is not None and thread.is_alive():
         thread.join(timeout=3)
+        if thread.is_alive():
+            # Поток ещё в getUpdates: _thread и лок остаются за ним,
+            # _loop освободит лок в finally при реальном выходе.
+            log.info("[TELEGRAM] Поток ещё завершает getUpdates.")
+            return
+    if _thread is thread:
+        _thread = None
     _release_lock()

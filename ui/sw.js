@@ -4,34 +4,57 @@
  * POST не кэшируются и не перехватываются.
  */
 
-var CACHE = "jarvis-shell-v9";
+var CACHE = "jarvis-shell-v10";
 var SHELL = [
   "./",
   "./index.html",
   "./manifest.webmanifest"
 ];
 
+function isLoginPage(response) {
+  return Boolean(
+    response && response.headers &&
+      response.headers.get("X-Jarvis-Login") === "1"
+  );
+}
+
 function remember(request, response) {
   if (!response || !response.ok) return;
+  // Страницу входа не кладём в офлайн-кэш приложения.
+  if (isLoginPage(response)) return;
   var clone = response.clone();
   caches.open(CACHE).then(function (cache) {
-    cache.put(request, clone);
+    cache.put(request, clone).catch(function () {});
   });
 }
 
 function offline() {
   return new Response("JARVIS недоступен без сети.", {
     status: 503,
-    headers: { "Content-Type": "text/plain; charset=utf-8" }
+    statusText: "Offline",
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "no-store"
+    }
   });
 }
 
 self.addEventListener("install", function (event) {
   event.waitUntil(
     caches.open(CACHE).then(function (cache) {
-      return cache.addAll(SHELL).catch(function () {
-        /* частичный кэш допустим — страница откроется и так */
-      });
+      return Promise.all(
+        SHELL.map(function (url) {
+          return fetch(url, { cache: "reload" })
+            .then(function (response) {
+              if (!response || !response.ok) return;
+              if (isLoginPage(response)) return;
+              return cache.put(url, response.clone());
+            })
+            .catch(function () {
+              /* частичный кэш допустим — страница откроется и так */
+            });
+        })
+      );
     })
   );
   self.skipWaiting();
@@ -59,10 +82,14 @@ self.addEventListener("fetch", function (event) {
   if (url.origin !== self.location.origin) {
     return;
   }
-  /* API, health и MJPEG-поток не кэшируем — всегда сеть */
+  /* API, health, стримы и MJPEG не кэшируем — всегда сеть */
   if (url.pathname === "/rpc" || url.pathname === "/stt" ||
       url.pathname === "/health" || url.pathname === "/camera.mjpg" ||
-      url.pathname === "/camera/frame") {
+      url.pathname === "/camera/frame" ||
+      url.pathname === "/camera/landmarks" ||
+      url.pathname === "/call/events" ||
+      url.pathname.indexOf("/call/tts/") === 0 ||
+      url.pathname.indexOf("/call/audio/") === 0) {
     return;
   }
 
@@ -76,7 +103,13 @@ self.addEventListener("fetch", function (event) {
         })
         .catch(function () {
           return caches.match(request).then(function (cached) {
-            return cached || caches.match("./index.html") || offline();
+            if (cached) return cached;
+            return caches.match("./index.html").then(function (shell) {
+              if (shell) return shell;
+              return caches.match("./").then(function (root) {
+                return root || offline();
+              });
+            });
           });
         })
     );

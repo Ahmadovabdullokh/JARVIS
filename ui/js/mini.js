@@ -49,6 +49,8 @@
     winX: 0,
     winY: 0,
     lastSent: 0,
+    pointerId: null,
+    captureTarget: null,
   };
 
   const ACTION_LABELS = {
@@ -384,10 +386,20 @@
         // Результат придёт отдельным событием; не сбрасываем раньше.
         setStatus("Завершаю…");
       }
+      return;
+    }
+    if (type === "transcript_preview") {
+      const text = String(payload || "");
+      if (text && els.input && !state.busy) {
+        els.input.value = text;
+        els.input.focus();
+        toast("Голос распознан — проверьте текст.", "warning");
+      }
     }
   }
 
   async function poll() {
+    if (document.hidden) return;
     if (!state.bridgeReady || state.polling) return;
     state.polling = true;
     try {
@@ -540,6 +552,15 @@
       drag.ready = false;
       drag.startX = event.screenX;
       drag.startY = event.screenY;
+      drag.pointerId = event.pointerId;
+      drag.captureTarget = event.currentTarget;
+      if (drag.captureTarget && drag.captureTarget.setPointerCapture) {
+        try {
+          drag.captureTarget.setPointerCapture(event.pointerId);
+        } catch (error) {
+          /* pointer capture недоступен */
+        }
+      }
       rpc("mini_window", { action: "state" })
         .then(function (result) {
           drag.winX = result.x;
@@ -547,6 +568,28 @@
           drag.ready = true;
         })
         .catch(function () {});
+    }
+
+    function endWindowDrag(cancelled) {
+      if (!drag.active) return;
+      drag.active = false;
+      if (drag.captureTarget && drag.pointerId != null &&
+          drag.captureTarget.releasePointerCapture) {
+        try {
+          drag.captureTarget.releasePointerCapture(drag.pointerId);
+        } catch (error) {
+          /* уже отпущен */
+        }
+      }
+      drag.pointerId = null;
+      drag.captureTarget = null;
+      if (cancelled) {
+        drag.moved = false;
+        return;
+      }
+      setTimeout(function () {
+        drag.moved = false;
+      }, 150);
     }
 
     els.button.addEventListener("pointerdown", function (event) {
@@ -577,11 +620,10 @@
     });
 
     document.addEventListener("pointerup", function () {
-      if (!drag.active) return;
-      drag.active = false;
-      setTimeout(function () {
-        drag.moved = false;
-      }, 150);
+      endWindowDrag(false);
+    });
+    document.addEventListener("pointercancel", function () {
+      endWindowDrag(true);
     });
 
     els.button.addEventListener("click", function () {
@@ -627,6 +669,10 @@
 
     els.form.addEventListener("submit", function (event) {
       event.preventDefault();
+      if (state.busy) {
+        toast(assistantName() + " ещё занят. Дождитесь ответа или нажмите «Стоп».");
+        return;
+      }
       const text = String(els.input.value || "").trim();
       if (!text) return;
       els.input.value = "";
@@ -635,6 +681,7 @@
 
     els.input.addEventListener("keydown", function (event) {
       if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+        if (event.isComposing || event.keyCode === 229) return;
         event.preventDefault();
         els.form.dispatchEvent(new Event("submit"));
       }
@@ -669,6 +716,7 @@
 
   document.addEventListener("visibilitychange", function () {
     document.body.classList.toggle("mini-paused", document.hidden);
+    if (!document.hidden && state.bridgeReady) poll();
   });
 
   document.addEventListener("DOMContentLoaded", function () {

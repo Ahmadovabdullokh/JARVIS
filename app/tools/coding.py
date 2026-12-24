@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from app.safety import contains_secret
@@ -33,6 +34,29 @@ IGNORED_DIRS = {
     "models",
     "node_modules",
     "venv",
+    # Сгенерированные каталоги Unity и других сборок: в проекте
+    # unity_game/My project/Library — десятки тысяч служебных файлов.
+    "Library",
+    "Temp",
+    "Logs",
+    "obj",
+    "Binaries",
+    "UserSettings",
+    "Intermediate",
+    "DerivedDataCache",
+    "target",
+    ".gradle",
+    ".next",
+    ".nuxt",
+    ".cache",
+    "site-packages",
+    ".tox",
+    "htmlcov",
+    "coverage",
+    ".turbo",
+    ".parcel-cache",
+    ".svelte-kit",
+    ".angular",
 }
 
 TEXT_SUFFIXES = {
@@ -287,15 +311,59 @@ def _relative(path, root):
         return str(path)
 
 
-def _iter_files(root, pattern="*", limit=2000, text_only=False):
+def _iter_files(
+    root,
+    pattern="*",
+    limit=2000,
+    text_only=False,
+    deadline=None,
+    max_visited=None,
+):
+    """Обходит файлы проекта без служебных каталогов.
+
+    ``limit`` ограничивает число *найденных* (совпавших) файлов;
+    ``max_visited`` — число просмотренных файлов, чтобы поиск редкого
+    имени не обходил всё дерево. ``deadline`` (time.monotonic) добавляет
+    жёсткий временной бюджет.
+    """
+
     count = 0
-    for current, dirs, files in os.walk(root):
-        dirs[:] = sorted(
-            name for name in dirs if name not in IGNORED_DIRS
-        )
-        for name in sorted(files):
-            path = Path(current) / name
-            if pattern and not fnmatch.fnmatch(name, pattern):
+    visited = 0
+    limit = max(1, int(limit or 1))
+    visit_budget = (
+        max(1, int(max_visited))
+        if max_visited is not None
+        else max(2000, limit * 25)
+    )
+    stack = [str(root)]
+    while stack:
+        if deadline is not None and time.monotonic() >= deadline:
+            return
+        current = stack.pop()
+        try:
+            with os.scandir(current) as iterator:
+                entries = list(iterator)
+        except OSError:
+            continue
+        dirs = []
+        files = []
+        for entry in entries:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if entry.name not in IGNORED_DIRS:
+                        dirs.append(entry)
+                elif entry.is_file(follow_symlinks=False):
+                    files.append(entry)
+            except OSError:
+                continue
+        for entry in sorted(files, key=lambda item: item.name.lower()):
+            visited += 1
+            if visited > visit_budget:
+                return
+            if deadline is not None and time.monotonic() >= deadline:
+                return
+            path = Path(entry.path)
+            if pattern and not fnmatch.fnmatch(entry.name, pattern):
                 continue
             if text_only and path.suffix.lower() not in TEXT_SUFFIXES:
                 continue
@@ -303,18 +371,33 @@ def _iter_files(root, pattern="*", limit=2000, text_only=False):
             count += 1
             if count >= limit:
                 return
+        for entry in reversed(
+            sorted(dirs, key=lambda item: item.name.lower())
+        ):
+            stack.append(entry.path)
 
 
 def _read_text(path, max_chars=20000):
+    """Читает не больше max_chars символов, не загружая файл целиком."""
+
     try:
-        data = path.read_bytes()
+        path = Path(path)
+        size = path.stat().st_size
+        # UTF-8 допускает до 4 байт на символ; берём небольшой запас.
+        byte_cap = max(4096, int(max_chars) * 4 + 16)
+        with path.open("rb") as handle:
+            data = handle.read(byte_cap)
     except OSError as error:
         return None, f"Ошибка чтения {path}: {error}"
     if b"\x00" in data[:4096]:
         return None, f"Файл похож на бинарный: {path}"
+    truncated = size > len(data)
     text = data.decode("utf-8", errors="replace")
     if len(text) > max_chars:
-        text = text[:max_chars] + "\n…[файл обрезан]"
+        text = text[:max_chars]
+        truncated = True
+    if truncated:
+        text += "\n…[файл обрезан]"
     return text, ""
 
 
@@ -520,12 +603,17 @@ def register(registry):
         root = project_path(project)
         limit = max(20, min(int(max_entries or 300), 2000))
         depth_limit = max(1, min(int(max_depth or 3), 12))
+        deadline = time.monotonic() + 5.0
         lines = [f"Проект: {root}"]
         entries = 0
 
         def walk(folder, depth, prefix):
             nonlocal entries
-            if depth > depth_limit or entries >= limit:
+            if (
+                depth > depth_limit
+                or entries >= limit
+                or time.monotonic() >= deadline
+            ):
                 return
             try:
                 children = sorted(
@@ -535,22 +623,26 @@ def register(registry):
             except OSError:
                 return
             for index, item in enumerate(children):
-                if entries >= limit:
+                if entries >= limit or time.monotonic() >= deadline:
                     return
-                if item.is_dir() and item.name in IGNORED_DIRS:
+                try:
+                    is_dir = item.is_dir()
+                except OSError:
+                    continue
+                if is_dir and item.name in IGNORED_DIRS:
                     continue
                 branch = "└── " if index == len(children) - 1 else "├── "
-                suffix = "/" if item.is_dir() else ""
+                suffix = "/" if is_dir else ""
                 lines.append(f"{prefix}{branch}{item.name}{suffix}")
                 entries += 1
-                if item.is_dir():
+                if is_dir:
                     child_prefix = prefix + (
                         "    " if index == len(children) - 1 else "│   "
                     )
                     walk(item, depth + 1, child_prefix)
 
         walk(root, 1, "")
-        if entries >= limit:
+        if entries >= limit or time.monotonic() >= deadline:
             lines.append("…[дерево обрезано]")
         return "\n".join(lines)
 
@@ -574,11 +666,28 @@ def register(registry):
         expression = str(pattern or "*").strip()
         limit = max(1, min(int(limit or 200), 2000))
         found = []
+        has_dir = "/" in expression or "\\" in expression
+        normalized = expression.replace("\\", "/")
         try:
-            for path in root.glob(expression):
-                if any(part in IGNORED_DIRS for part in path.parts):
+            deadline = time.monotonic() + 5.0
+            for path in _iter_files(
+                root,
+                "*",
+                limit=20000,
+                deadline=deadline,
+            ):
+                relative = _relative(path, root).replace("\\", "/")
+                if has_dir:
+                    matched = fnmatch.fnmatch(relative, normalized)
+                    if not matched and normalized.startswith("**/"):
+                        matched = fnmatch.fnmatch(
+                            relative, normalized[3:]
+                        )
+                else:
+                    matched = fnmatch.fnmatch(path.name, expression)
+                if not matched:
                     continue
-                found.append(_relative(path, root))
+                found.append(relative)
                 if len(found) >= limit:
                     break
         except (OSError, ValueError) as error:
@@ -608,7 +717,12 @@ def register(registry):
             return "Укажите фрагмент имени файла."
         limit = max(1, min(int(limit or 50), 500))
         found = []
-        for path in _iter_files(root, include or "*", limit=20000):
+        for path in _iter_files(
+            root,
+            include or "*",
+            limit=limit,
+            deadline=time.monotonic() + 5.0,
+        ):
             relative = _relative(path, root)
             if needle not in relative.lower():
                 continue
@@ -662,7 +776,16 @@ def register(registry):
         limit = max(1, min(int(limit or 100), 1000))
         context = max(0, min(int(context or 0), 5))
         results = []
-        for path in _iter_files(root, include or "*", text_only=True):
+        deadline = time.monotonic() + 10.0
+        for path in _iter_files(
+            root,
+            include or "*",
+            limit=20000,
+            text_only=True,
+            deadline=deadline,
+        ):
+            if time.monotonic() >= deadline:
+                break
             text, read_error = _read_text(path, max_chars=400000)
             if text is None:
                 continue
@@ -816,8 +939,13 @@ def register(registry):
         )
         tests = [
             _relative(path, root)
-            for path in _iter_files(root, "test_*.py", limit=50)
-        ]
+            for path in _iter_files(
+                root,
+                "test_*.py",
+                limit=2000,
+                deadline=time.monotonic() + 3.0,
+            )
+        ][:50]
         readme = ""
         for name in ("README.md", "README.txt", "PROJECT_STATUS.md"):
             candidate = root / name
@@ -1260,7 +1388,7 @@ def register(registry):
         },
         category="code",
         danger="confirm",
-        timeout=900.0,
+        timeout=1900.0,
         tags=("код", "run", "shell", "terminal"),
     )
     def code_run(command, project=None, timeout=300):
@@ -1316,7 +1444,7 @@ def register(registry):
         },
         category="code",
         danger="confirm",
-        timeout=1200.0,
+        timeout=1900.0,
         tags=("код", "тесты", "pytest", "unittest"),
     )
     def code_test(project=None, timeout=900, path=""):
@@ -1393,7 +1521,7 @@ def register(registry):
         },
         category="code",
         danger="confirm",
-        timeout=600.0,
+        timeout=1300.0,
         tags=("код", "lint", "ruff", "проверка"),
     )
     def code_lint(project=None, timeout=300, path="."):
@@ -1443,6 +1571,7 @@ def register(registry):
             "required": [],
         },
         category="code",
+        timeout=1700.0,
         tags=("код", "verify", "тесты", "проверка"),
     )
     def code_verify(project=None, timeout=900):
@@ -1614,7 +1743,10 @@ def register(registry):
         counts = {}
         total = 0
         size = 0
-        for path in _iter_files(root, "*", limit=20000):
+        deadline = time.monotonic() + 8.0
+        for path in _iter_files(
+            root, "*", limit=20000, deadline=deadline
+        ):
             total += 1
             try:
                 size += path.stat().st_size
@@ -1683,19 +1815,29 @@ def register(registry):
         files = (
             [target]
             if target.is_file()
-            else list(_iter_files(root, "*.py", limit=100))
+            else list(
+                _iter_files(
+                    root,
+                    "*.py",
+                    limit=100,
+                    deadline=time.monotonic() + 5.0,
+                )
+            )
         )
         limit = max(1, min(int(limit or 200), 2000))
         lines = []
+        deadline = time.monotonic() + 8.0
         for file_path in files:
+            if time.monotonic() >= deadline:
+                lines.append("…[список символов обрезан по времени]")
+                break
+            text, read_error = _read_text(file_path, max_chars=300000)
+            if text is None:
+                lines.append(f"{_relative(file_path, root)}: {read_error}")
+                continue
             try:
-                tree = ast.parse(
-                    file_path.read_text(
-                        encoding="utf-8",
-                        errors="replace",
-                    )
-                )
-            except (OSError, SyntaxError) as error:
+                tree = ast.parse(text)
+            except SyntaxError as error:
                 lines.append(f"{_relative(file_path, root)}: {error}")
                 continue
             entries = []

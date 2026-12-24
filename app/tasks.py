@@ -1,4 +1,5 @@
 import atexit
+import contextvars
 import json
 import threading
 import time
@@ -9,6 +10,13 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from app.paths import DATA_DIR
+
+# Контекст текущей задачи: thread-safe (ContextVar) и переносится в
+# воркеры ToolRegistry через contextvars.copy_context().
+_CURRENT_TASK_ID: contextvars.ContextVar = contextvars.ContextVar(
+    "jarvis_task_id",
+    default=None,
+)
 
 
 def _flush_at_exit(ref):
@@ -44,11 +52,11 @@ class TaskManager:
         )
         self._futures = {}
         self._local = threading.local()
-        self._active_task_id = None
         self._save_delay = max(0.0, float(save_delay or 0.0))
         self._dirty = False
         self._last_write = 0.0
         self._save_timer = None
+        self._closed = False
         atexit.register(_flush_at_exit, weakref.ref(self))
 
     def _load(self):
@@ -147,6 +155,17 @@ class TaskManager:
                 self._last_write = time.monotonic()
 
     def shutdown(self):
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            futures = list(self._futures.values())
+            self._futures.clear()
+        for future in futures:
+            try:
+                future.cancel()
+            except Exception:
+                pass
         self.flush()
         self._executor.shutdown(wait=False, cancel_futures=True)
 
@@ -188,11 +207,24 @@ class TaskManager:
             self._save()
         return task_id
 
+    TERMINAL_STATUSES = {"done", "failed", "cancelled"}
+
     def update(self, task_id, **fields):
         with self._lock:
             task = self._tasks.get(str(task_id))
             if task is None:
                 return None
+            current_status = task.get("status")
+            if current_status in self.TERMINAL_STATUSES:
+                requested = fields.get("status")
+                if requested is not None and requested != current_status:
+                    # Терминальный статус не перезаписываем: воркер,
+                    # завершившийся после cancel_all, не должен превратить
+                    # отменённую задачу в done/failed.
+                    fields.pop("status", None)
+                if current_status == "cancelled":
+                    fields.pop("result", None)
+                    fields.pop("error", None)
             task.update(fields)
             task["updated"] = time.strftime("%Y-%m-%dT%H:%M:%S")
             self._save()
@@ -219,25 +251,29 @@ class TaskManager:
         return self.update(task_id, status="running")
 
     def current_task_id(self):
-        """ID задачи, в контексте которой сейчас выполняется инструмент."""
+        """ID задачи, в контексте которой сейчас выполняется инструмент.
 
-        local = getattr(self._local, "task_id", None)
-        if local:
-            return local
-        return self._active_task_id
+        Хранится в ContextVar: параллельные воркеры и фоновые задачи не
+        перетирают контекст друг друга, а ToolRegistry переносит его в
+        свой поток-воркер.
+        """
+
+        value = _CURRENT_TASK_ID.get()
+        if value:
+            return value
+        return getattr(self._local, "task_id", None)
 
     @contextmanager
     def using_task(self, task_id):
         value = str(task_id) if task_id else None
         previous_local = getattr(self._local, "task_id", None)
-        previous_active = self._active_task_id
         self._local.task_id = value
-        self._active_task_id = value
+        token = _CURRENT_TASK_ID.set(value)
         try:
             yield
         finally:
             self._local.task_id = previous_local
-            self._active_task_id = previous_active
+            _CURRENT_TASK_ID.reset(token)
 
     def _notify_if_background(self, task, status, detail=""):
         if task and task.get("kind") == "background":
@@ -285,6 +321,8 @@ class TaskManager:
             status="done",
             result=str(result or ""),
         )
+        if task is None or task.get("status") != "done":
+            return task
         self.flush()
         self._notify_if_background(task, "done", result)
         self._maybe_call_on_finish(task, "done", result)
@@ -296,6 +334,8 @@ class TaskManager:
             status="failed",
             error=str(error or ""),
         )
+        if task is None or task.get("status") != "failed":
+            return task
         self.flush()
         self._notify_if_background(task, "failed", error)
         self._maybe_call_on_finish(task, "failed", error)
@@ -303,12 +343,16 @@ class TaskManager:
 
     def cancel(self, task_id):
         task_id = str(task_id)
-        future = self._futures.get(task_id)
+        with self._lock:
+            future = self._futures.get(task_id)
         if future is not None:
             future.cancel()
         task = self.update(task_id, status="cancelled")
+        if task is None:
+            return None
         self.flush()
-        self._notify_if_background(task, "cancelled")
+        if task.get("status") == "cancelled":
+            self._notify_if_background(task, "cancelled")
         return task
 
     def cancel_all(self):
@@ -385,12 +429,16 @@ class TaskManager:
         return result
 
     def run_background(self, title, func, *args, **kwargs):
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("Менеджер задач остановлен.")
         task_id = self.create(title, kind="background")
         self.start(task_id)
 
         def runner():
             try:
-                result = func(*args, **kwargs)
+                with self.using_task(task_id):
+                    result = func(*args, **kwargs)
                 self.complete(task_id, result)
             except Exception as error:
                 self.fail(
@@ -398,8 +446,23 @@ class TaskManager:
                     f"{type(error).__name__}: {error}",
                 )
 
-        future = self._executor.submit(runner)
-        self._futures[task_id] = future
+        with self._lock:
+            if self._closed:
+                self.fail(task_id, "Менеджер задач остановлен.")
+                return task_id
+            try:
+                future = self._executor.submit(runner)
+            except RuntimeError as error:
+                self.fail(task_id, str(error))
+                return task_id
+            self._futures[task_id] = future
+
+            def _discard(done, key=task_id, manager=self):
+                with manager._lock:
+                    if manager._futures.get(key) is done:
+                        manager._futures.pop(key, None)
+
+            future.add_done_callback(_discard)
         return task_id
 
     def describe(self, limit=20):

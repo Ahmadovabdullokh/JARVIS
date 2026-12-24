@@ -1,3 +1,4 @@
+import contextvars
 import json
 import re
 import threading
@@ -245,6 +246,14 @@ class ToolRegistry:
             max_workers=max_workers,
             thread_name_prefix="JARVIS-Tool",
         )
+        # Отдельный пул для вложенных вызовов (workflow_run, batch_run и
+        # т.п.): инструмент, уже занимающий воркер, не должен ждать задачу,
+        # которая стоит в очереди за ним же.
+        self._nested_executor = ThreadPoolExecutor(
+            max_workers=max(4, max_workers),
+            thread_name_prefix="JARVIS-ToolNested",
+        )
+        self._worker_local = threading.local()
         self._futures: set = set()
         self._futures_lock = threading.Lock()
         self._closed = False
@@ -264,6 +273,7 @@ class ToolRegistry:
             except Exception:
                 pass
         self._executor.shutdown(wait=False, cancel_futures=True)
+        self._nested_executor.shutdown(wait=False, cancel_futures=True)
 
     shutdown = close
 
@@ -409,6 +419,128 @@ class ToolRegistry:
         event = getattr(self.context, "cancel_event", None)
         return event is not None and event.is_set()
 
+    def _invoke_handler(
+        self,
+        spec: ToolSpec,
+        arguments: Dict[str, Any],
+        *,
+        executor=None,
+    ) -> ToolResult:
+        """Запускает обработчик с таймаутом от начала выполнения.
+
+        Время ожидания свободного воркера не должно тратиться из бюджета
+        самого инструмента: иначе быстрый снимок проекта получает «Таймаут
+        120 с», простояв в очереди за долгой сборкой.
+        """
+
+        executor = executor or self._executor
+        started = threading.Event()
+        started_at = {}
+        in_worker = bool(
+            getattr(self._worker_local, "in_worker", False)
+        )
+
+        def runner():
+            started_at["value"] = time.monotonic()
+            previous = getattr(self._worker_local, "in_worker", False)
+            self._worker_local.in_worker = True
+            started.set()
+            try:
+                return spec.handler(**arguments)
+            finally:
+                self._worker_local.in_worker = previous
+
+        if in_worker and executor is self._executor:
+            executor = self._nested_executor
+
+        started_clock = time.monotonic()
+        future = None
+        # ContextVar текущей задачи (TaskManager.using_task) должен
+        # дойти до обработчика в воркере: копируем контекст вызывающего
+        # потока в момент submit.
+        context = contextvars.copy_context()
+        try:
+            future = executor.submit(context.run, runner)
+            with self._futures_lock:
+                self._futures.add(future)
+
+            def _discard(done, registry=self):
+                with registry._futures_lock:
+                    registry._futures.discard(done)
+
+            future.add_done_callback(_discard)
+
+            queue_wait_limit = min(
+                30.0,
+                max(1.0, float(spec.timeout or 0.0)),
+            )
+            if not started.wait(timeout=queue_wait_limit):
+                future.cancel()
+                return ToolResult(
+                    status="timeout",
+                    text=(
+                        f"Таймаут инструмента {spec.name}: "
+                        "не дождался свободного потока "
+                        f"({queue_wait_limit:.0f} c). "
+                        "Операция могла продолжиться в фоне — "
+                        "проверьте результат перед повтором."
+                    ),
+                    retryable=True,
+                    elapsed=time.monotonic() - started_clock,
+                )
+
+            remaining = max(
+                0.01,
+                float(spec.timeout or 0.0)
+                - (time.monotonic() - started_at["value"]),
+            )
+            result = future.result(timeout=remaining)
+        except FutureTimeout:
+            if future is not None:
+                future.cancel()
+            return ToolResult(
+                status="timeout",
+                text=(
+                    f"Таймаут инструмента {spec.name} "
+                    f"({spec.timeout:.0f} c). "
+                    "Операция могла продолжиться в фоне — "
+                    "проверьте результат перед повтором."
+                ),
+                retryable=True,
+                elapsed=time.monotonic() - started_clock,
+            )
+        except Exception as error:
+            return ToolResult(
+                status="error",
+                text=(
+                    f"Ошибка инструмента {spec.name}: "
+                    f"{type(error).__name__}: {error}"
+                ),
+                error=f"{type(error).__name__}: {error}",
+                retryable=True,
+                elapsed=time.monotonic() - started_clock,
+            )
+
+        elapsed = time.monotonic() - started_clock
+        if isinstance(result, ToolResult):
+            result.elapsed = result.elapsed or elapsed
+            return result
+        return ToolResult.from_value(result, elapsed=elapsed)
+
+    def run_handler(self, spec: ToolSpec, arguments: Optional[Dict[str, Any]] = None) -> ToolResult:
+        """Выполняет обработчик с таймаутом без повторной проверки safety.
+
+        Нужен legacy-инструментам PCAgent, которые не зарегистрированы в
+        реестре, но тоже не должны блокировать поток агента навсегда.
+        """
+
+        arguments = arguments or {}
+        return self._invoke_handler(
+            spec,
+            arguments,
+            executor=self._nested_executor,
+        )
+
     def execute(self, name: str, arguments: Optional[Dict[str, Any]] = None):
         return self.execute_result(name, arguments).to_text()
 
@@ -466,47 +598,7 @@ class ToolRegistry:
             if isinstance(verdict, str):
                 return ToolResult(status="denied", text=verdict)
 
-        started = time.time()
-        try:
-            future = self._executor.submit(spec.handler, **arguments)
-            with self._futures_lock:
-                self._futures.add(future)
-
-            def _discard(done, registry=self):
-                with registry._futures_lock:
-                    registry._futures.discard(done)
-
-            future.add_done_callback(_discard)
-            result = future.result(timeout=spec.timeout)
-        except FutureTimeout:
-            future.cancel()
-            result = ToolResult(
-                status="timeout",
-                text=(
-                    f"Таймаут инструмента {name} "
-                    f"({spec.timeout:.0f} c). "
-                    "Операция могла продолжиться в фоне — "
-                    "проверьте результат перед повтором."
-                ),
-                retryable=True,
-                elapsed=time.time() - started,
-            )
-        except Exception as error:
-            result = ToolResult(
-                status="error",
-                text=(
-                    f"Ошибка инструмента {name}: "
-                    f"{type(error).__name__}: {error}"
-                ),
-                error=f"{type(error).__name__}: {error}",
-                retryable=True,
-                elapsed=time.time() - started,
-            )
-        else:
-            result = ToolResult.from_value(
-                result,
-                elapsed=time.time() - started,
-            )
+        result = self._invoke_handler(spec, arguments)
 
         if self._cancelled() and result.status == "ok":
             result = ToolResult(

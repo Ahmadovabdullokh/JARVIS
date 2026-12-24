@@ -267,20 +267,47 @@ class ScreenAssistant:
             )
             self._worker.start()
 
+    def _cancel_queued_locked(self):
+        """Отменяет все ожидающие в очереди задачи и чистит очередь."""
+
+        cancelled = []
+        while True:
+            try:
+                item = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            if item is None:
+                continue
+            item.cancel_event.set()
+            if item.status == "queued":
+                item.status = "cancelled"
+                item.finished_at = time.time()
+            cancelled.append(item.id)
+        return cancelled
+
     def stop(self):
         with self._lock:
             self._running = False
             current = self._current
             if current is not None:
                 current.cancel_event.set()
+            self._cancel_queued_locked()
+            worker = self._worker
         try:
             self._queue.put_nowait(None)
         except Exception:
             pass
-        worker = self._worker
         if worker is not None:
             worker.join(timeout=2.0)
-        self._worker = None
+        with self._lock:
+            # Если воркер всё ещё завершает отменённую задачу, не теряем
+            # ссылку: start() не должен плодить второй воркер, а старый
+            # сам выйдет из цикла по проверке identity в _loop().
+            if worker is None or (
+                self._worker is worker and not worker.is_alive()
+            ):
+                if self._worker is worker:
+                    self._worker = None
 
     def set_window_controller(self, controller):
         self._window_controller = controller
@@ -408,6 +435,11 @@ class ScreenAssistant:
                             job.status = "cancelled"
                             job.finished_at = time.time()
                         cancelled.append(job.id)
+            if cancelled:
+                # Задача в очереди главного цикла с cancel_event будет
+                # отброшена в run_assistant до выполнения; для надёжности
+                # вынимаем из локальной очереди всё, что уже отменено.
+                self._drain_cancelled_locked()
         self._publish(
             "screen_assistant_state",
             {"busy": self.is_busy(), "cancelled": cancelled},
@@ -501,10 +533,31 @@ class ScreenAssistant:
     # worker
     # ------------------------------------------------------------------
 
+    def _drain_cancelled_locked(self):
+        """Убирает из очереди отменённые (или все при stop) задачи."""
+
+        kept = []
+        while True:
+            try:
+                item = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            if item is None:
+                kept.append(item)
+                continue
+            if item.cancel_event.is_set():
+                if item.status == "queued":
+                    item.status = "cancelled"
+                    item.finished_at = time.time()
+                continue
+            kept.append(item)
+        for item in kept:
+            self._queue.put(item)
+
     def _loop(self):
         while True:
             with self._lock:
-                if not self._running:
+                if not self._running or self._worker is not threading.current_thread():
                     break
             try:
                 job = self._queue.get(timeout=0.5)
@@ -517,6 +570,8 @@ class ScreenAssistant:
                 job.finished_at = time.time()
                 continue
             with self._lock:
+                if not self._running or self._worker is not threading.current_thread():
+                    break
                 self._current = job
             job.status = "running"
             job.started_at = time.time()
@@ -583,7 +638,8 @@ class ScreenAssistant:
             finally:
                 job.finished_at = time.time()
                 with self._lock:
-                    self._current = None
+                    if self._current is job:
+                        self._current = None
                 self._publish(
                     "screen_assistant_state",
                     {"busy": self.is_busy()},
@@ -1000,14 +1056,17 @@ class ScreenAssistant:
         if not text:
             raise ValueError("Пустая задача.")
         settings = self.settings()
+        self._check_cancel(job)
         if settings.get("agent_actions", True):
             answer = self._chat_with_agent(job, text)
+            self._check_cancel(job)
             if answer:
                 return {
                     "text": answer,
                     "meta": {"mode": "agent"},
                     "engine": "agent",
                 }
+        self._check_cancel(job)
         return {
             "text": self._chat_with_llm(text),
             "meta": {"mode": "llm"},
@@ -1029,6 +1088,14 @@ class ScreenAssistant:
             reply["text"] = str(message or "").strip()
             done.set()
 
+        def abort():
+            done.set()
+
+        # По этим атрибутам main.py отбросит отменённую задачу из
+        # _COMMAND_QUEUE и прервёт уже выполняющуюся, не трогая чужие.
+        on_reply.cancel_event = job.cancel_event
+        on_reply.abort = abort
+
         if not submit_chat_message(
             text,
             mode="tasks",
@@ -1043,6 +1110,7 @@ class ScreenAssistant:
                 raise JobCancelled()
             if done.wait(0.5):
                 break
+        self._check_cancel(job)
         if not done.is_set():
             raise RuntimeError(
                 "JARVIS ещё выполняет задачу. Ответ появится в основном "

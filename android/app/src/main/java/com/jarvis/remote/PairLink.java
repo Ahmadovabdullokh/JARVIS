@@ -42,6 +42,63 @@ final class PairLink {
         return value.startsWith("http://") || value.startsWith("https://");
     }
 
+    /**
+     * HTTP без шифрования допустим только для локальной сети (LAN,
+     * Tailscale, localhost): публичный адрес должен быть HTTPS.
+     */
+    static boolean isPrivateHost(String host) {
+        String value = host == null ? "" : host.trim().toLowerCase();
+        if (value.startsWith("[") && value.endsWith("]")) {
+            value = value.substring(1, value.length() - 1);
+        }
+        if (value.isEmpty()) {
+            return false;
+        }
+        if ("localhost".equals(value) || "::1".equals(value)
+                || value.startsWith("127.")
+                || value.endsWith(".local")) {
+            return true;
+        }
+        String[] parts = value.split("\\.");
+        if (parts.length == 4) {
+            try {
+                int a = Integer.parseInt(parts[0]);
+                int b = Integer.parseInt(parts[1]);
+                int c = Integer.parseInt(parts[2]);
+                int d = Integer.parseInt(parts[3]);
+                if (a < 0 || a > 255 || b < 0 || b > 255
+                        || c < 0 || c > 255 || d < 0 || d > 255) {
+                    return false;
+                }
+                return a == 10
+                        || a == 127
+                        || (a == 192 && b == 168)
+                        || (a == 172 && b >= 16 && b <= 31)
+                        || (a == 100 && b >= 64 && b <= 127)
+                        || (a == 169 && b == 254);
+            } catch (NumberFormatException error) {
+                return false;
+            }
+        }
+        // Односоставное имя ПК в домашней сети (без точки и порта).
+        return !value.contains(".") && !value.contains(":");
+    }
+
+    static boolean isAllowedBase(String value) {
+        String url = normalizeBase(value);
+        if (!isHttpUrl(url)) {
+            return false;
+        }
+        if (url.startsWith("https://")) {
+            return true;
+        }
+        try {
+            return isPrivateHost(new URL(url).getHost());
+        } catch (Exception error) {
+            return false;
+        }
+    }
+
     static String[] parse(Uri data) {
         if (data == null
                 || !SCHEME.equals(data.getScheme())
@@ -51,17 +108,17 @@ final class PairLink {
         String url = normalizeBase(data.getQueryParameter("url"));
         String token = data.getQueryParameter("token");
         token = token == null ? "" : token.trim();
-        if (url.isEmpty() || token.isEmpty() || !isHttpUrl(url)) {
+        if (url.isEmpty() || token.isEmpty() || !isAllowedBase(url)) {
             return null;
         }
         String fallback = normalizeBase(data.getQueryParameter("lan"));
-        if (!isHttpUrl(fallback) || fallback.equals(url)) {
+        if (!isAllowedBase(fallback) || fallback.equals(url)) {
             fallback = "";
         }
         String rdvUrl = normalizeBase(data.getQueryParameter("rdvu"));
         String rdvTopic = data.getQueryParameter("rdvt");
         rdvTopic = rdvTopic == null ? "" : rdvTopic.trim();
-        if (!isHttpUrl(rdvUrl)
+        if (!isAllowedBase(rdvUrl)
                 || !TOPIC.matcher(rdvTopic).matches()) {
             rdvUrl = "";
             rdvTopic = "";
@@ -92,10 +149,11 @@ final class PairLink {
                 && uri.getAuthority() != null) {
             String token = uri.getQueryParameter("token");
             token = token == null ? "" : token.trim();
-            if (!token.isEmpty()) {
+            String url = normalizeBase(
+                    scheme + "://" + uri.getAuthority());
+            if (!token.isEmpty() && isAllowedBase(url)) {
                 return new String[]{
-                        normalizeBase(
-                                scheme + "://" + uri.getAuthority()),
+                        url,
                         token,
                         "",
                         "",

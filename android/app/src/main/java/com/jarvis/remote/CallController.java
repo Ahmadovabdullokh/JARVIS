@@ -190,6 +190,15 @@ final class CallController {
                 || !id.equals(activeCall.optString("id", ""))) {
             return;
         }
+        String localState = activeCall.optString("state", "");
+        if ("answered".equals(localState)
+                && ("missed".equals(state) || "declined".equals(state))) {
+            // Локальный ответ важнее запоздавшего missed/declined:
+            // ack мог не дойти, но пользователь уже разговаривает.
+            Log.i("JarvisCall",
+                    "ignore server " + state + " for locally answered call");
+            return;
+        }
         // answered / ended / declined / missed
         activeCall = call;
         stopRinging();
@@ -256,7 +265,15 @@ final class CallController {
         stopRinging();
         cancelNotification();
         String state = call.optString("state", "");
-        if ("ringing".equals(state) || "answered".equals(state)) {
+        if ("ringing".equals(state)) {
+            // Отказ на этапе входящего звонка — это declined, а не ended.
+            try {
+                call.put("state", "declined");
+            } catch (Exception ignored) {
+            }
+            sendAck(call.optString("id", ""), "declined");
+            notifyListener(call);
+        } else if ("answered".equals(state)) {
             try {
                 call.put("state", "ended");
             } catch (Exception ignored) {
@@ -283,9 +300,31 @@ final class CallController {
         if (callId == null || callId.isEmpty()) {
             return;
         }
-        Thread thread = new Thread(
-                () -> JarvisApi.ackCall(context, callId, action),
-                "JARVIS-CallAck");
+        Thread thread = new Thread(() -> {
+            try {
+                JSONObject response = JarvisApi.ackCallDetailed(
+                        context, callId, action);
+                JSONObject serverCall = response.optJSONObject("call");
+                if (serverCall == null) {
+                    // Сервер уже не знает этот звонок (рестарт/истёк):
+                    // не оставляем экран звонка висеть в активном состоянии.
+                    handler.post(() -> {
+                        JSONObject active = activeCall;
+                        if (active != null
+                                && callId.equals(active.optString("id", ""))) {
+                            stopRinging();
+                            cancelNotification();
+                            activeCall = null;
+                            notifyListener(null);
+                        }
+                    });
+                }
+            } catch (JarvisApi.UnauthorizedException authError) {
+                Log.w("JarvisCall", "ack unauthorized");
+            } catch (Exception error) {
+                Log.w("JarvisCall", "ack failed: " + error.getMessage());
+            }
+        }, "JARVIS-CallAck");
         thread.setDaemon(true);
         thread.start();
     }
@@ -398,8 +437,21 @@ final class CallController {
         return id.isEmpty() ? "jarvis" : id;
     }
 
+    private boolean canPostNotifications() {
+        if (Build.VERSION.SDK_INT < 33) {
+            return true;
+        }
+        return context.checkSelfPermission(
+                "android.permission.POST_NOTIFICATIONS")
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
     private void showCallNotification(JSONObject call) {
-        if (notifications == null) {
+        if (notifications == null || !canPostNotifications()) {
+            // Без POST_NOTIFICATIONS (Android 13+) система не покажет
+            // ни heads-up, ни full-screen intent — останется только
+            // прямой запуск экрана вызова из launchCallActivity().
+            Log.i("JarvisCall", "notification permission missing");
             return;
         }
         ensureChannel();

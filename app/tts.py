@@ -1,5 +1,6 @@
 import asyncio
 import os
+import queue
 import re
 import subprocess
 import threading
@@ -376,6 +377,18 @@ class TTS:
         first_audio_at = None
         process = self._spawn_ffmpeg()
         played = {"bytes": 0, "error": None}
+        write_queue = queue.Queue(maxsize=32)
+
+        def writer():
+            while True:
+                item = write_queue.get()
+                if item is None:
+                    return
+                try:
+                    process.stdin.write(item)
+                    process.stdin.flush()
+                except (BrokenPipeError, OSError, ValueError):
+                    return
 
         player_thread = threading.Thread(
             target=self._play_pcm,
@@ -383,6 +396,12 @@ class TTS:
             daemon=True,
         )
         player_thread.start()
+        writer_thread = threading.Thread(
+            target=writer,
+            name="JARVIS-TTS-Pipe",
+            daemon=True,
+        )
+        writer_thread.start()
 
         try:
             communicate = edge_tts.Communicate(
@@ -412,15 +431,59 @@ class TTS:
                         f"{first_audio_at:.2f} с (голос {voice})."
                     )
 
-                try:
-                    process.stdin.write(audio_data)
-                    process.stdin.flush()
-                except (BrokenPipeError, OSError, ValueError):
+                pushed = False
+                while not pushed:
+                    if self._stop_event.is_set():
+                        break
+                    try:
+                        write_queue.put(audio_data, timeout=0.25)
+                        pushed = True
+                    except queue.Full:
+                        continue
+                if self._stop_event.is_set():
                     break
 
         finally:
+            # Сначала дожидаемся, пока writer допишет в stdin ffmpeg все
+            # поставленные в очередь чанки, и только потом закрываем pipe.
+            # Иначе EOF уходит в ffmpeg раньше времени и хвост фразы
+            # обрезается (речь обрывается на середине).
+            if (
+                writer_thread.is_alive()
+                and not self._stop_event.is_set()
+                and player_thread.is_alive()
+            ):
+                while writer_thread.is_alive():
+                    if (
+                        self._stop_event.is_set()
+                        or not player_thread.is_alive()
+                    ):
+                        break
+                    try:
+                        write_queue.put(None, timeout=0.2)
+                        break
+                    except queue.Full:
+                        continue
+            if self._stop_event.is_set() or not player_thread.is_alive():
+                try:
+                    process.kill()
+                except Exception:
+                    pass
+            while writer_thread.is_alive():
+                if (
+                    self._stop_event.is_set()
+                    or not player_thread.is_alive()
+                ):
+                    break
+                writer_thread.join(timeout=0.2)
+            if writer_thread.is_alive():
+                try:
+                    process.kill()
+                except Exception:
+                    pass
+                writer_thread.join(timeout=2.0)
             self._close_process(process, close_stdout=False)
-            player_thread.join(timeout=5)
+            player_thread.join(timeout=10)
             try:
                 if process.stdout and not process.stdout.closed:
                     process.stdout.close()
@@ -479,19 +542,65 @@ class TTS:
                 f"[TTS] Офлайн-голос: "
                 f"{getattr(chosen, 'name', chosen.id)}"
             )
-            engine.say(text)
-            engine.runAndWait()
-            log.info("[TTS] Офлайн-синтез выполнен.")
-            return True
+            state = {"done": threading.Event(), "ok": False, "error": None}
+
+            def run_engine():
+                try:
+                    engine.say(text)
+                    engine.runAndWait()
+                    state["ok"] = True
+                except Exception as error:
+                    state["error"] = error
+                finally:
+                    state["done"].set()
+
+            worker = threading.Thread(
+                target=run_engine,
+                name="JARVIS-TTS-Offline",
+                daemon=True,
+            )
+            worker.start()
+            max_wait = min(180.0, max(15.0, len(text) / 10.0 + 10.0))
+            deadline = time.monotonic() + max_wait
+            while not state["done"].wait(timeout=0.1):
+                if self._stop_event.is_set():
+                    try:
+                        engine.stop()
+                    except Exception:
+                        pass
+                    log.info("[TTS] Офлайн-синтез прерван.")
+                    return True
+                if time.monotonic() >= deadline:
+                    try:
+                        engine.stop()
+                    except Exception:
+                        pass
+                    log.info(
+                        f"[TTS OFFLINE ERROR] pyttsx3 не завершился "
+                        f"за {max_wait:.0f} с."
+                    )
+                    return False
+            if state["error"] is not None:
+                raise state["error"]
+            if state["ok"]:
+                log.info("[TTS] Офлайн-синтез выполнен.")
+                return True
+            return False
         except Exception as error:
             log.info(f"[TTS OFFLINE ERROR] {error}")
             return False
 
+    SPEAK_LOCK_TIMEOUT = 20.0
+
     def speak(self, text: str) -> bool:
         # Один синтез за раз: звонок на ПК может прийти, пока ассистент
         # ещё договаривает финальный ответ.
-        with self._speak_lock:
+        if not self._speak_lock.acquire(timeout=self.SPEAK_LOCK_TIMEOUT):
+            raise TimeoutError("озвучка занята предыдущей репликой")
+        try:
             return self._speak_locked(text)
+        finally:
+            self._speak_lock.release()
 
     def _speak_locked(self, text: str) -> bool:
         text = clean_for_speech(text)

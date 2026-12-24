@@ -1,4 +1,5 @@
 import collections
+import contextlib
 import itertools
 import queue
 import threading
@@ -45,7 +46,16 @@ _COMMAND_QUEUE: queue.Queue = queue.Queue()
 _UI_EVENTS: collections.deque = collections.deque(maxlen=20000)
 _UI_EVENT_SEQ = itertools.count(1)
 _UI_EVENTS_LOCK = threading.Lock()
+# Последний seq, вытесненный из кольцевого буфера _UI_EVENTS (не из-за
+# коалесинга assistant_partial, а из-за переполнения maxlen).
+_UI_EVENTS_WATERMARK = 0
+# _STOP_EVENT останавливает главный цикл приложения (выход/завершение).
+# Для кнопки «Аварийная остановка» используется отдельный токен текущей
+# команды: после остановки следующая команда снова работает.
 _STOP_EVENT = threading.Event()
+_COMMAND_CANCEL_LOCK = threading.Lock()
+_COMMAND_CANCEL = threading.Event()
+_UI_EVENT_BATCH_LIMIT = 500
 _ACTIVE_AGENT = None
 _ACTIVE_LLM = None
 _LISTENER = None
@@ -59,6 +69,75 @@ _CHAT_MODE = "tasks"
 _TTS = None
 
 CHAT_MODES = ("chat", "tasks", "code")
+
+
+class _CancelSignal:
+    """Сигнал отмены: срабатывает при выходе из приложения или STOP."""
+
+    def is_set(self) -> bool:
+        if _STOP_EVENT.is_set():
+            return True
+        with _COMMAND_CANCEL_LOCK:
+            return _COMMAND_CANCEL.is_set()
+
+    def wait(self, timeout=None) -> bool:
+        deadline = (
+            None
+            if timeout is None
+            else time.monotonic() + max(0.0, float(timeout))
+        )
+        while not self.is_set():
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                time.sleep(min(0.05, remaining))
+            else:
+                time.sleep(0.05)
+        return True
+
+
+_CANCEL_SIGNAL = _CancelSignal()
+
+
+def _begin_command_cancel(event=None) -> threading.Event:
+    """Выдаёт новый токен отмены для очередной команды.
+
+    Если у команды есть собственный ``cancel_event`` (мини-ассистент),
+    он и становится токеном: отмена задачи останавливает LLM и
+    инструменты, а STOP/выход тоже выставляют этот event.
+    """
+
+    global _COMMAND_CANCEL
+    with _COMMAND_CANCEL_LOCK:
+        if isinstance(event, threading.Event):
+            _COMMAND_CANCEL = event
+        else:
+            _COMMAND_CANCEL = threading.Event()
+        return _COMMAND_CANCEL
+
+
+def cancel_current_command() -> None:
+    """Отменяет только текущую выполняемую команду (не весь JARVIS)."""
+
+    with _COMMAND_CANCEL_LOCK:
+        _COMMAND_CANCEL.set()
+
+
+def _abort_reply_callback(callback) -> None:
+    """Завершает ожидание ответа у отменённой команды."""
+
+    if callback is None:
+        return
+    abort = getattr(callback, "abort", None)
+    try:
+        if callable(abort):
+            abort()
+        else:
+            callback("")
+    except Exception:
+        pass
+
 
 _PLANNING_MARKERS = (
     "затем",
@@ -91,20 +170,42 @@ def submit_chat_message(
     mode: str | None = None,
     on_reply=None,
     source: str = "chat",
+    meta: dict | None = None,
 ) -> bool:
     """Ставит сообщение в очередь главного цикла.
 
     ``source`` = "chat" (обычный чат), "call" (реплика из живого звонка)
     или "voice" (микрофон ПК). Для "call" ответ не озвучивается на ПК:
     его проигрывает телефон.
+
+    ``meta`` несёт служебные поля (``call_id``, ``cancel_event`` или
+    ``cancelled``) — по ним главный цикл отбрасывает устаревшие реплики
+    звонка и отменённые задачи мини-ассистента. Без ``meta`` формат
+    элемента очереди прежний (кортеж из 3–4 полей).
     """
 
     text = str(text).strip()
     if not text:
         return False
+    if meta is None and on_reply is not None:
+        # call_service и мини-ассистент помечают callback атрибутами,
+        # чтобы не менять сигнатуру submit_chat_message.
+        derived = {}
+        call_id = str(getattr(on_reply, "call_id", "") or "").strip()
+        if call_id:
+            derived["call_id"] = call_id
+        cancel_event = getattr(on_reply, "cancel_event", None)
+        if isinstance(cancel_event, threading.Event):
+            derived["cancel_event"] = cancel_event
+        if derived:
+            meta = derived
     item: tuple = (str(source or "chat"), text, get_chat_mode(mode))
     if on_reply is not None:
         item = (*item, on_reply)
+    if meta:
+        if len(item) == 3:
+            item = (*item, None)
+        item = (*item, dict(meta))
     _COMMAND_QUEUE.put(item)
     return True
 
@@ -167,6 +268,15 @@ def assistant_running() -> bool:
     """
 
     return _ACTIVE_AGENT is not None and not _STOP_EVENT.is_set()
+
+
+def ui_events_bounds():
+    """Возвращает (самый старый seq, самый новый seq) буфера событий."""
+
+    with _UI_EVENTS_LOCK:
+        if not _UI_EVENTS:
+            return 0, 0
+        return _UI_EVENTS[0][0], _UI_EVENTS[-1][0]
 
 
 def cancel_running_tasks() -> bool:
@@ -323,6 +433,26 @@ def _on_call_service_event(_event_type, _call, active=False):
     set_call_microphone_muted(bool(active))
 
 
+@contextlib.contextmanager
+def _call_auto_confirm(safety, enabled):
+    """Автоподтверждение только на время LLM-вызова реплики звонка."""
+
+    previous = None
+    if enabled and safety is not None:
+        try:
+            previous = safety.set_auto_confirm(True)
+        except Exception:
+            previous = None
+    try:
+        yield
+    finally:
+        if previous is not None:
+            try:
+                safety.set_auto_confirm(previous)
+            except Exception:
+                pass
+
+
 def transcript_preview_enabled():
     return _TRANSCRIPT_PREVIEW
 
@@ -375,7 +505,13 @@ def camera_look(question: str = "") -> dict:
 
 
 def publish_ui_event(event_type: str, payload) -> None:
+    global _UI_EVENTS_WATERMARK
     with _UI_EVENTS_LOCK:
+        seq = next(_UI_EVENT_SEQ)
+        if seq <= _UI_EVENTS_WATERMARK:
+            # Счётчик seq сбросили (тесты/перезапуск): старый watermark
+            # не должен выглядеть как потерянные события.
+            _UI_EVENTS_WATERMARK = 0
         if event_type == "assistant_partial":
             # Частичный ответ — снимок одного и того же сообщения.
             # Храним только последний, иначе длинная стриминговая
@@ -384,36 +520,97 @@ def publish_ui_event(event_type: str, payload) -> None:
                 if item[1] == "assistant_partial":
                     del _UI_EVENTS[len(_UI_EVENTS) - 1 - offset]
                     break
-        _UI_EVENTS.append((next(_UI_EVENT_SEQ), event_type, payload))
+        maxlen = getattr(_UI_EVENTS, "maxlen", None)
+        if (
+            maxlen
+            and len(_UI_EVENTS) >= maxlen
+            and _UI_EVENTS
+        ):
+            evicted = int(_UI_EVENTS[0][0])
+            if evicted > _UI_EVENTS_WATERMARK:
+                _UI_EVENTS_WATERMARK = evicted
+        _UI_EVENTS.append((seq, event_type, payload))
 
 
-def drain_ui_events(after_seq: int = 0):
+def drain_ui_events(after_seq: int = 0, limit: int = _UI_EVENT_BATCH_LIMIT):
     """Возвращает события с seq > after_seq как (seq, type, payload).
 
     Очередь не очищается: каждый потребитель (HUD на ПК, мобильный
     клиент) хранит свой курсор и получает все события. События
     упорядочены по seq, поэтому скан идёт с конца и останавливается
     на курсоре — опрос у хвоста стоит O(новых событий), а не O(20к).
+
+    За один вызов отдаётся не больше ``limit`` самых старых непрочитанных
+    событий: остальные клиент заберёт следующим poll'ом (курсор сдвинется).
+    Если кольцевой буфер уже вытеснил события после курсора, первым идёт
+    служебный маркер ``events_gap`` — клиент понимает, что часть событий
+    потеряна, и обновляет снимок состояния.
     """
 
+    try:
+        after = int(after_seq or 0)
+    except (TypeError, ValueError):
+        after = 0
+    limit = max(1, int(limit or _UI_EVENT_BATCH_LIMIT))
     with _UI_EVENTS_LOCK:
+        if not _UI_EVENTS:
+            return []
+        first_seq = int(_UI_EVENTS[0][0])
+        watermark = int(_UI_EVENTS_WATERMARK or 0)
         recent = []
         for seq, event_type, payload in reversed(_UI_EVENTS):
-            if seq <= after_seq:
+            if seq <= after:
                 break
             recent.append((seq, event_type, payload))
-    recent.reverse()
-    return recent
+        recent.reverse()
+    # Потерей считаем только вытеснение из кольца (watermark), а не
+    # пропуски seq из-за коалесинга assistant_partial.
+    gap_skipped = 0
+    if watermark > after:
+        gap_skipped = max(0, min(watermark, first_seq - 1) - after)
+    if gap_skipped:
+        marker = (
+            first_seq - 1,
+            "events_gap",
+            {
+                "after": after,
+                "oldest": first_seq,
+                "skipped": gap_skipped,
+            },
+        )
+        if limit <= 1:
+            return [marker]
+        return [marker, *recent[: limit - 1]]
+    return recent[:limit]
 
 
 def stop_assistant(emergency: bool = False) -> None:
-    _STOP_EVENT.set()
+    if emergency:
+        # «Аварийная остановка» отменяет текущую команду и фоновые
+        # задачи, но не выключает JARVIS: следующая команда должна
+        # снова работать без перезапуска приложения.
+        cancel_current_command()
+    else:
+        _STOP_EVENT.set()
+        cancel_current_command()
     try:
         from app.screen_assistant import get_screen_assistant
 
         get_screen_assistant().cancel()
     except Exception:
         pass
+    # Снимаем ещё не выполненные команды; ожидающие ответа callback'и
+    # (звонок, мини-окно) должны завершиться сразу, а не ждать таймаут.
+    while True:
+        try:
+            item = _COMMAND_QUEUE.get_nowait()
+        except queue.Empty:
+            break
+        meta = item[4] if len(item) > 4 and isinstance(item[4], dict) else {}
+        if isinstance(meta.get("cancel_event"), threading.Event):
+            meta["cancel_event"].set()
+        on_reply = item[3] if len(item) > 3 else None
+        _abort_reply_callback(on_reply)
     if emergency:
         try:
             from app import notifier
@@ -586,7 +783,15 @@ def _speak_with_barge_in(tts: TTS, text: str) -> bool:
         else:
             hits = max(0, hits - 1)
 
-    done.wait(timeout=15)
+    if not done.wait(timeout=15):
+        try:
+            tts.stop()
+        except Exception:
+            pass
+        # Это не таймаут ожидания _speak_lock (тот приходит из
+        # TTS.speak как TimeoutError и означает «занято»), а зависший
+        # поток озвучки после barge-in.
+        raise RuntimeError("озвучка не завершилась за 15 c")
     if "error" in result:
         raise result["error"]
     return bool(result.get("ok", False))
@@ -617,6 +822,14 @@ def speak(tts: TTS, text: str) -> bool:
             )
         return bool(ok)
 
+    except TimeoutError:
+        log.info("[SPEECH] Озвучка занята предыдущей репликой.")
+        publish_ui_event(
+            "system",
+            "Озвучка занята предыдущей репликой — пропускаю.",
+        )
+        return False
+
     except Exception as error:
         log.info(
             f"[SPEECH ERROR] "
@@ -643,6 +856,10 @@ def initialize():
 
     set_status("starting")
     ensure_runtime_dirs()
+    # Сбрасываем флаг завершения до создания компонентов: аварийная
+    # остановка во время инициализации не должна теряться.
+    _STOP_EVENT.clear()
+    _begin_command_cancel()
 
     config = load_config()
     set_chat_mode(str(config.get("chat_mode", "tasks")))
@@ -742,7 +959,7 @@ def initialize():
     )
     pc_agent.memory = memory
     pc_agent.registry.context.memory = memory
-    pc_agent.registry.context.cancel_event = _STOP_EVENT
+    pc_agent.registry.context.cancel_event = _CANCEL_SIGNAL
     pc_agent.safety.resume()
 
     global _ACTIVE_AGENT
@@ -782,7 +999,7 @@ def initialize():
             f"llm_{event}",
             payload,
         ),
-        cancel_event=_STOP_EVENT,
+        cancel_event=_CANCEL_SIGNAL,
         max_retries=int(llm_config["max_retries"]),
         retry_backoff=float(llm_config["retry_backoff"]),
         session_store=session_store,
@@ -1305,9 +1522,10 @@ def process_command(
                     last_emit[0] = now
                     publish_ui_event("assistant_partial", partial)
 
-            answer = llm.ask_stream(
-                text, system=system, on_delta=_on_delta
-            )
+            with _call_auto_confirm(pc_agent.safety, source == "call"):
+                answer = llm.ask_stream(
+                    text, system=system, on_delta=_on_delta
+                )
         else:
             tool_kwargs = {}
             if mode == "code":
@@ -1323,6 +1541,9 @@ def process_command(
                     "compact_max_chars": int(
                         code_config.get("compact_max_chars", 24000)
                     ),
+                    "deadline_seconds": int(
+                        code_config.get("timeout", 900)
+                    ),
                 }
             else:
                 tools = pc_agent.get_llm_tools(
@@ -1330,21 +1551,22 @@ def process_command(
                     categories=categories,
                 )
 
-            answer = llm.ask_with_tools(
-                prompt=text,
-                system=system,
-                tools=tools,
-                tool_executor=pc_agent.execute_tool,
-                max_iterations=max_iterations,
-                task_manager=pc_agent.tasks,
-                task_id=task_id,
-                trace=trace,
-                parallel_safe=pc_agent.is_tool_parallel_safe,
-                code_state=(
-                    pc_agent.code_state if mode == "code" else None
-                ),
-                **tool_kwargs,
-            )
+            with _call_auto_confirm(pc_agent.safety, source == "call"):
+                answer = llm.ask_with_tools(
+                    prompt=text,
+                    system=system,
+                    tools=tools,
+                    tool_executor=pc_agent.execute_tool,
+                    max_iterations=max_iterations,
+                    task_manager=pc_agent.tasks,
+                    task_id=task_id,
+                    trace=trace,
+                    parallel_safe=pc_agent.is_tool_parallel_safe,
+                    code_state=(
+                        pc_agent.code_state if mode == "code" else None
+                    ),
+                    **tool_kwargs,
+                )
 
         if answer:
             answer = str(answer).strip()
@@ -1494,18 +1716,17 @@ def run_assistant(
         )
 
     voice_commands: queue.Queue = queue.Queue()
-    _STOP_EVENT.clear()
-    pc_agent.safety.resume()
     stop_listening = _STOP_EVENT
     pause_listening = threading.Event()
     last_wake_ack = 0.0
     follow_up_until = 0.0
+    last_stt_notice_at = 0.0
 
     def idle_status() -> None:
         set_status("listening" if microphone_enabled() else "mic_off")
 
     def listen_for_voice_commands() -> None:
-        nonlocal last_wake_ack, follow_up_until
+        nonlocal last_wake_ack, follow_up_until, last_stt_notice_at
 
         try:
             while not stop_listening.is_set():
@@ -1538,6 +1759,16 @@ def run_assistant(
                     continue
 
                 if not recognized_text:
+                    stt_error = str(
+                        getattr(listener, "last_transcribe_error", "")
+                        or ""
+                    ).strip()
+                    if stt_error:
+                        now = time.monotonic()
+                        if now - last_stt_notice_at >= 60.0:
+                            last_stt_notice_at = now
+                            log.info(f"[STT ERROR] {stt_error}")
+                            publish_ui_event("error", stt_error)
                     continue
 
                 log.info(f"[RECOGNIZED] {recognized_text}")
@@ -1600,12 +1831,15 @@ def run_assistant(
     try:
         while not stop_listening.is_set():
             mode = get_chat_mode()
+            meta = {}
             try:
                 item = _COMMAND_QUEUE.get_nowait()
                 source = item[0]
                 text = item[1]
                 mode = item[2] if len(item) > 2 else mode
                 on_reply = item[3] if len(item) > 3 else None
+                if len(item) > 4 and isinstance(item[4], dict):
+                    meta = item[4]
             except queue.Empty:
                 try:
                     source, text = voice_commands.get(timeout=0.1)
@@ -1619,6 +1853,30 @@ def run_assistant(
                 # голосовые команды, пойманные до отключения микрофона,
                 # не должны запускать ответ ПК.
                 continue
+
+            cancel_event = meta.get("cancel_event")
+            if cancel_event is not None and cancel_event.is_set():
+                _abort_reply_callback(on_reply)
+                continue
+            if meta.get("cancelled"):
+                _abort_reply_callback(on_reply)
+                continue
+
+            if source == "call":
+                # Устаревшая реплика звонка не должна выполняться после
+                # завершения разговора (в т.ч. с автоподтверждением
+                # опасных инструментов).
+                expected_call = str(meta.get("call_id") or "").strip()
+                current_call = call_service.current_call()
+                if current_call is None:
+                    _abort_reply_callback(on_reply)
+                    continue
+                if (
+                    expected_call
+                    and str(current_call.get("id") or "") != expected_call
+                ):
+                    _abort_reply_callback(on_reply)
+                    continue
 
             if source == "wake":
                 pause_listening.set()
@@ -1645,16 +1903,34 @@ def run_assistant(
                 continue
 
             pause_listening.set()
-            # В живом звонке пользователь не видит диалог подтверждения
-            # на ПК — на время реплики подтверждения выдаются сами.
-            call_auto_confirm = None
-            if source == "call":
-                try:
-                    call_auto_confirm = pc_agent.safety.set_auto_confirm(
-                        True
-                    )
-                except Exception:
-                    call_auto_confirm = None
+            # Новая команда снимает прошлую аварийную остановку: STOP
+            # отменяет только выполнявшуюся на тот момент работу.
+            if isinstance(cancel_event, threading.Event):
+                _begin_command_cancel(cancel_event)
+            else:
+                _begin_command_cancel()
+            try:
+                if getattr(pc_agent.safety, "stop_event", None) is not None:
+                    if pc_agent.safety.stop_event.is_set():
+                        pc_agent.safety.resume()
+            except Exception:
+                pass
+            reply_called = {"done": False}
+            tracked_on_reply = None
+            if callable(on_reply):
+
+                def tracked_on_reply(
+                    message,
+                    _callback=on_reply,
+                    _called=reply_called,
+                ):
+                    _called["done"] = True
+                    return _callback(message)
+
+                abort = getattr(on_reply, "abort", None)
+                if callable(abort):
+                    tracked_on_reply.abort = abort
+
             try:
                 should_continue = process_command(
                     text=text,
@@ -1669,7 +1945,7 @@ def run_assistant(
                     ),
                     source=source,
                     mode=mode,
-                    on_reply=on_reply,
+                    on_reply=tracked_on_reply,
                 )
                 if not should_continue:
                     stop_listening.set()
@@ -1684,12 +1960,14 @@ def run_assistant(
                     "error",
                     f"Ошибка выполнения команды: {error}",
                 )
-            finally:
-                if call_auto_confirm is not None:
+                if tracked_on_reply is not None and not reply_called["done"]:
                     try:
-                        pc_agent.safety.set_auto_confirm(call_auto_confirm)
+                        tracked_on_reply(
+                            "Произошла ошибка при обработке команды."
+                        )
                     except Exception:
                         pass
+            finally:
                 pause_listening.clear()
                 idle_status()
     finally:

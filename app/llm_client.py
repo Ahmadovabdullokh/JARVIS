@@ -2,7 +2,7 @@ import json
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 import requests
 
@@ -713,9 +713,11 @@ class LLMClient:
                 if message is not None:
                     self._circuit_success("primary")
                     return message
+                last_error = self.last_error or (
+                    "HTTP retryable error" if retryable else "HTTP error"
+                )
                 if not retryable:
                     break
-                last_error = self.last_error or "HTTP retryable error"
             except requests.exceptions.RequestException as error:
                 last_error = error
                 self._handle_request_error(error)
@@ -821,7 +823,9 @@ class LLMClient:
                 "role": "system",
                 "content": self.history_summary,
             })
-        messages.extend(self.history)
+        # Копии сообщений: _reduce_oversized_payload сокращает content
+        # на месте, и это не должно портить сохранённую историю.
+        messages.extend(dict(item) for item in self.history)
         messages.append({
             "role": "user",
             "content": prompt,
@@ -897,6 +901,9 @@ class LLMClient:
         try:
             message = self._request(payload)
             if not message:
+                self.last_error = (
+                    self.last_error or "LLM не вернул ответ."
+                )
                 return ""
             return _strip_dsml(message.get("content") or "").strip()
         except Exception as error:
@@ -921,6 +928,8 @@ class LLMClient:
         )
         if answer:
             return answer
+        if self._cancelled():
+            return ""
 
         if self.fallback_api_url:
             answer = self._ask_stream_once(
@@ -932,6 +941,8 @@ class LLMClient:
             )
             if answer:
                 return answer
+            if self._cancelled():
+                return ""
 
         # Стриминг не удался — обычный запрос.
         return self.ask(prompt, system=system)
@@ -947,6 +958,7 @@ class LLMClient:
             "stream": True,
         }
         parts = []
+        response = None
         try:
             response = _http_session().post(
                 api_url,
@@ -959,13 +971,14 @@ class LLMClient:
             # requests иначе выбирает ISO-8859-1 и ломает кириллицу.
             response.encoding = "utf-8"
             if response.status_code != 200:
+                body = response.text[:500]
                 self.last_error = self._error_summary(
                     response.status_code,
-                    response.text[:500],
+                    body,
                 )
                 log.info(
                     f"[{self.label} STREAM] HTTP "
-                    f"{response.status_code}: {response.text[:300]}"
+                    f"{response.status_code}: {body[:300]}"
                 )
                 return ""
 
@@ -1000,6 +1013,15 @@ class LLMClient:
         except Exception as error:
             self._handle_request_error(error)
             return ""
+        finally:
+            # Закрываем соединение при любом исходе (в т.ч. отмене и
+            # ошибке), иначе keep-alive поток остаётся занятым.
+            close = getattr(response, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
 
         answer = _strip_dsml("".join(parts)).strip()
         if answer:
@@ -1122,11 +1144,24 @@ class LLMClient:
         parallel_tool_calls=None,
         compact_max_chars=None,
         code_state=None,
+        deadline_seconds=None,
     ):
         if not self.use_llm or (
             not self.api_key and not self.allow_without_key
         ):
             return ""
+
+        deadline = None
+        if deadline_seconds is not None:
+            try:
+                value = float(deadline_seconds)
+            except (TypeError, ValueError):
+                value = 0.0
+            if value > 0:
+                deadline = time.monotonic() + value
+
+        def deadline_exceeded():
+            return deadline is not None and time.monotonic() >= deadline
 
         messages = self._messages(system, prompt)
         state_message = None
@@ -1190,6 +1225,13 @@ class LLMClient:
         for iteration in range(1, max_iterations + 1):
             if self._cancelled():
                 return "Выполнение остановлено пользователем."
+            if deadline_exceeded():
+                if task_manager is not None and task_id:
+                    task_manager.fail(
+                        task_id,
+                        "Превышен лимит времени выполнения задачи.",
+                    )
+                return "Превышен лимит времени выполнения задачи."
 
             self._emit(
                 "iteration",
@@ -1415,22 +1457,68 @@ class LLMClient:
                     for tool_call in tool_calls
                 )
             if can_parallel and not blocked_any:
-                with ThreadPoolExecutor(
+                executor = ThreadPoolExecutor(
                     max_workers=min(
                         performance.parallel_workers(),
                         len(tool_calls),
                     ),
                     thread_name_prefix="JARVIS-LLMTool",
-                ) as executor:
+                )
+                try:
                     futures = [
                         executor.submit(execute_one, tool_call)
                         for tool_call in tool_calls
                     ]
-                    results = [future.result() for future in futures]
+                    pending = set(futures)
+                    collected = {}
+                    while pending:
+                        if self._cancelled():
+                            for future in pending:
+                                future.cancel()
+                            return "Выполнение остановлено пользователем."
+                        if deadline_exceeded():
+                            for future in pending:
+                                future.cancel()
+                            if task_manager is not None and task_id:
+                                task_manager.fail(
+                                    task_id,
+                                    "Превышен лимит времени "
+                                    "выполнения задачи.",
+                                )
+                            return "Превышен лимит времени выполнения задачи."
+                        done, pending = wait(
+                            pending,
+                            timeout=0.25,
+                            return_when=FIRST_COMPLETED,
+                        )
+                        for future in done:
+                            try:
+                                collected[future] = future.result()
+                            except Exception as error:
+                                collected[future] = {
+                                    "cancelled": False,
+                                    "name": "",
+                                    "tool_call_id": "",
+                                    "content": (
+                                        f"Ошибка выполнения инструмента: "
+                                        f"{error}"
+                                    ),
+                                }
+                    results = [collected[future] for future in futures]
+                finally:
+                    executor.shutdown(wait=False, cancel_futures=True)
             else:
                 for tool_call in tool_calls:
                     if self._cancelled():
                         return "Выполнение остановлено пользователем."
+                    if deadline_exceeded():
+                        if task_manager is not None and task_id:
+                            task_manager.fail(
+                                task_id,
+                                "Превышен лимит времени "
+                                "выполнения задачи.",
+                            )
+                        return "Превышен лимит времени выполнения задачи."
                     results.append(execute_one(tool_call))
 
             for item in results:

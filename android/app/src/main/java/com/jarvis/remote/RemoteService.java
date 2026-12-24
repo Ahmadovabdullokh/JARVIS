@@ -19,6 +19,8 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
+import android.util.Log;
+
 import org.json.JSONObject;
 
 /**
@@ -107,6 +109,14 @@ public class RemoteService extends Service {
                     }
                     revision = newRevision;
                     CallController.get(this).onServerCall(call);
+                } catch (JarvisApi.UnauthorizedException authError) {
+                    // Токен отклонён: частые повторы приводят к бану IP
+                    // на сервере. Ждём, пока пользователь обновит токен.
+                    Log.w("JarvisRemote",
+                            "call poll unauthorized: " + authError.getMessage());
+                    if (!sleepQuietly(60_000L)) {
+                        break;
+                    }
                 } catch (Exception error) {
                     // Обрыв/перезапуск сервера: после паузы заново
                     // запрашиваем актуальное состояние звонка.
@@ -245,21 +255,33 @@ public class RemoteService extends Service {
     public void onDestroy() {
         destroyed = true;
         handler.removeCallbacks(healthCheck);
-        if (callThread != null) {
-            callThread.interrupt();
+        Thread thread = callThread;
+        callThread = null;
+        if (thread != null) {
+            thread.interrupt();
         }
-        try {
-            if (wakeLock != null && wakeLock.isHeld()) {
-                wakeLock.release();
-            }
-        } catch (Exception ignored) {
-        }
+        releaseWakeLock();
         try {
             CallController.get(this).shutdown();
         } catch (Exception ignored) {
         }
         super.onDestroy();
     }
+
+    private void releaseWakeLock() {
+        PowerManager.WakeLock lock = wakeLock;
+        wakeLock = null;
+        if (lock == null) {
+            return;
+        }
+        try {
+            if (lock.isHeld()) {
+                lock.release();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
 
     @Override
     public IBinder onBind(Intent intent) {

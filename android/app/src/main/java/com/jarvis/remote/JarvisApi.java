@@ -23,6 +23,13 @@ import java.util.UUID;
  */
 final class JarvisApi {
 
+    /** HTTP 401/403: токен отклонён; повторять запросы нельзя. */
+    static class UnauthorizedException extends IOException {
+        UnauthorizedException(String message) {
+            super(message);
+        }
+    }
+
     private static final String PREFS = "jarvis_remote";
     private static final String KEY_URL = "server_url";
     private static final String KEY_TOKEN = "server_token";
@@ -146,7 +153,7 @@ final class JarvisApi {
             conn.setRequestProperty("Authorization", "Bearer " + auth);
             int code = conn.getResponseCode();
             if (code == 401 || code == 403) {
-                throw new IOException("доступ запрещён");
+                throw new UnauthorizedException("доступ запрещён");
             }
             if (code != 200) {
                 throw new IOException("HTTP " + code);
@@ -167,41 +174,96 @@ final class JarvisApi {
         }
     }
 
-    /** Подтверждение действия со звонком: answered/declined/ended/missed. */
-    static boolean ackCall(Context context, String callId, String action) {
+    /**
+     * Подтверждение действия со звонком: answered/declined/ended/missed.
+     *
+     * Сервер при неизвестном/уже завершённом звонке отвечает
+     * 200 {"ok":true,"call":null} — это валидный ответ, вызывающий
+     * проверяет call == null. Сетевые сбои повторяем до 3 раз.
+     */
+    static JSONObject ackCallDetailed(Context context, String callId,
+                                      String action) throws IOException {
         String server = base(context);
         String auth = token(context);
-        if (server.isEmpty() || auth.isEmpty() || callId == null
-                || callId.isEmpty()) {
-            return false;
+        if (server.isEmpty() || auth.isEmpty()) {
+            throw new UnauthorizedException("не задан адрес или токен");
         }
-        HttpURLConnection conn = null;
-        try {
-            conn = (HttpURLConnection) new URL(server + "/call/ack")
-                    .openConnection();
-            conn.setConnectTimeout(8000);
-            conn.setReadTimeout(10000);
-            conn.setRequestMethod("POST");
-            conn.setDoOutput(true);
-            conn.setRequestProperty(
-                    "Content-Type", "application/json; charset=utf-8");
-            conn.setRequestProperty("Authorization", "Bearer " + auth);
-            JSONObject body = new JSONObject();
-            body.put("call_id", callId);
-            body.put("action", action);
-            byte[] data = body.toString().getBytes(StandardCharsets.UTF_8);
-            conn.setFixedLengthStreamingMode(data.length);
-            try (OutputStream out = conn.getOutputStream()) {
-                out.write(data);
+        if (callId == null || callId.isEmpty()) {
+            throw new IOException("не задан id звонка");
+        }
+        IOException lastError = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(server + "/call/ack")
+                        .openConnection();
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(10000);
+                conn.setRequestMethod("POST");
+                conn.setDoOutput(true);
+                conn.setRequestProperty(
+                        "Content-Type", "application/json; charset=utf-8");
+                conn.setRequestProperty("Authorization", "Bearer " + auth);
+                JSONObject body = new JSONObject();
+                body.put("call_id", callId);
+                body.put("action", action);
+                byte[] data = body.toString()
+                        .getBytes(StandardCharsets.UTF_8);
+                conn.setFixedLengthStreamingMode(data.length);
+                try (OutputStream out = conn.getOutputStream()) {
+                    out.write(data);
+                }
+                int code = conn.getResponseCode();
+                InputStream stream = code >= 400
+                        ? conn.getErrorStream() : conn.getInputStream();
+                String text = readAll(stream);
+                if (code == 401 || code == 403) {
+                    throw new UnauthorizedException("доступ запрещён");
+                }
+                JSONObject response = null;
+                try {
+                    response = new JSONObject(text);
+                } catch (Exception ignored) {
+                }
+                if (code >= 200 && code < 300 && response != null
+                        && response.optBoolean("ok", false)) {
+                    return response;
+                }
+                String detail = response != null
+                        ? response.optString("error", "") : "";
+                lastError = new IOException(detail.isEmpty()
+                        ? "HTTP " + code : detail);
+            } catch (UnauthorizedException authError) {
+                throw authError;
+            } catch (IOException error) {
+                lastError = error;
+            } catch (Exception error) {
+                lastError = new IOException(error.getMessage() == null
+                        ? error.getClass().getSimpleName()
+                        : error.getMessage());
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
             }
-            int code = conn.getResponseCode();
-            return code >= 200 && code < 300;
+            if (attempt < 2) {
+                try {
+                    Thread.sleep(400L * (attempt + 1));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        throw lastError != null ? lastError : new IOException("ack failed");
+    }
+
+    static boolean ackCall(Context context, String callId, String action) {
+        try {
+            ackCallDetailed(context, callId, action);
+            return true;
         } catch (Exception error) {
             return false;
-        } finally {
-            if (conn != null) {
-                conn.disconnect();
-            }
         }
     }
 
@@ -243,7 +305,7 @@ final class JarvisApi {
                     ? conn.getErrorStream() : conn.getInputStream();
             String text = readAll(stream);
             if (code == 401 || code == 403) {
-                throw new IOException("доступ запрещён");
+                throw new UnauthorizedException("доступ запрещён");
             }
             JSONObject response;
             try {
@@ -406,8 +468,10 @@ final class JarvisApi {
         try {
             conn = (HttpURLConnection) new URL(server + audioUrl)
                     .openConnection();
-            conn.setConnectTimeout(8000);
-            conn.setReadTimeout(30000);
+            conn.setConnectTimeout(10000);
+            // /call/tts — chunked-поток Edge TTS: длинный ответ может
+            // синтезироваться дольше 30 c, не обрываем его раньше.
+            conn.setReadTimeout(120000);
             conn.setRequestMethod("GET");
             conn.setRequestProperty("Authorization", "Bearer " + auth);
             if (conn.getResponseCode() != 200) {
@@ -432,7 +496,11 @@ final class JarvisApi {
             if (dest.exists()) {
                 dest.delete();
             }
-            return temp.renameTo(dest);
+            if (!temp.renameTo(dest)) {
+                temp.delete();
+                return false;
+            }
+            return true;
         } catch (Exception error) {
             temp.delete();
             return false;

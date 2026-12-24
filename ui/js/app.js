@@ -88,7 +88,9 @@
     micEnabled: true,
     connected: false,
     sending: false,
+    flushing: false,
     polling: false,
+    pollPaused: false,
     pendingMessages: [],
     mediaRecorder: null,
     audioChunks: [],
@@ -120,6 +122,7 @@
     cameraStreamError: false,
     cameraStreamErrorAt: 0,
     cameraStreamLoading: false,
+    cameraStreamAt: 0,
     cameraBackground: true,
     landmarks: null,
     landmarksAt: 0,
@@ -351,6 +354,7 @@
     els.clock.textContent = formatClock(new Date());
     const uptime = (Date.now() - state.startedAt) / 1000;
     els.footerUptime.textContent = "UI uptime: " + formatUptime(uptime);
+    cameraStreamWatchdog();
   }
 
   function connect() {
@@ -376,22 +380,35 @@
     }
   }
 
+  function consumePollData(data) {
+    if (!data) return;
+    if (Array.isArray(data.events)) {
+      data.events.forEach(handleEvent);
+    }
+    if (data.snapshot) {
+      applySnapshot(data.snapshot);
+    }
+    flushPendingMessages();
+  }
+
   async function poll() {
+    if (document.hidden) {
+      // Свёрнутое окно/фон вкладки не опрашиваем: экономим CPU и сеть.
+      state.pollPaused = true;
+      return;
+    }
+    state.pollPaused = false;
     try {
       const data = await Api.rpc("poll");
       setConnected(true);
-      if (data && Array.isArray(data.events)) {
-        data.events.forEach(handleEvent);
-      }
-      if (data && data.snapshot) {
-        applySnapshot(data.snapshot);
-      }
-      flushPendingMessages();
+      consumePollData(data);
     } catch (error) {
       setConnected(false);
     } finally {
-      if (state.polling) {
+      if (state.polling && !document.hidden) {
         setTimeout(poll, pollDelay());
+      } else if (state.polling) {
+        state.pollPaused = true;
       }
     }
   }
@@ -1113,12 +1130,19 @@
       case "system":
         handleSystemEvent(textOf(payload));
         break;
-      case "transcript_preview":
+      case "transcript_preview": {
+        const preview = textOf(payload);
+        const draft = String(els.chatInput.value || "").trim();
         switchPage("chat");
-        els.chatInput.value = textOf(payload);
+        els.chatInput.value = draft ? draft + " " + preview : preview;
         els.chatInput.focus();
+        els.chatInput.setSelectionRange(
+          els.chatInput.value.length,
+          els.chatInput.value.length
+        );
         toast("Голос распознан — проверьте текст.", "warning");
         break;
+      }
       case "gesture":
         if (payload && typeof payload === "object") {
           state.lastGestureAction = payload.action || "none";
@@ -1601,7 +1625,18 @@
   function appendMessage(role, value) {
     const text = String(value == null ? "" : value).trim();
     if (!text) return;
-    const message = { role: role, text: text, time: Date.now() };
+    const now = Date.now();
+    const last = state.messages[state.messages.length - 1];
+    if (
+      last &&
+      last.role === role &&
+      last.text === text &&
+      now - (last.time || 0) < 500
+    ) {
+      // Дубль события после переподключения/двойного poll — не плодим.
+      return;
+    }
+    const message = { role: role, text: text, time: now };
     state.messages.push(message);
     const nearBottom = state.forceScroll || isNearBottom(els.messageList);
     if (trimMessageHistory()) {
@@ -2377,6 +2412,29 @@
     return state.page === "camera" || state.cameraBackground !== false;
   }
 
+  function cameraStreamWatchdog() {
+    if (!els.cameraStream) return;
+    if (!cameraStreamWanted() || !state.cameraStreamKey) return;
+    if (state.cameraStreamLoading) return;
+    if (!state.cameraStreamAt) {
+      state.cameraStreamAt = Date.now();
+      return;
+    }
+    if (Date.now() - state.cameraStreamAt < 20000) return;
+    // MJPEG-кадры перестали приходить без события error — перезапускаем
+    // поток, иначе картинка «замерзает» до перезагрузки окна.
+    state.cameraStreamKey = "";
+    state.cameraStreamAt = 0;
+    state.cameraStreamLoading = false;
+    try {
+      els.cameraStream.onerror = null;
+      els.cameraStream.onload = null;
+      els.cameraStream.removeAttribute("src");
+    } catch (error) {}
+    stopLandmarkStream();
+    syncCameraStream();
+  }
+
   function syncCameraStream() {
     if (!els.cameraStream) return;
     const wanted = cameraStreamWanted();
@@ -2389,6 +2447,7 @@
       stopLandmarkStream();
       state.cameraStreamKey = "";
       state.cameraStreamLoading = false;
+      state.cameraStreamAt = 0;
       if (els.cameraPlaceholder) els.cameraPlaceholder.hidden = false;
       if (els.cameraBackdrop) els.cameraBackdrop.classList.remove("is-live");
       applyCameraChrome();
@@ -2416,15 +2475,20 @@
       if (!url || !cameraStreamWanted()) return;
       state.cameraStreamError = false;
       state.cameraStreamKey = url;
+      state.cameraStreamAt = Date.now();
       els.cameraStream.hidden = false;
       if (els.cameraPlaceholder) els.cameraPlaceholder.hidden = true;
       if (els.cameraBackdrop) els.cameraBackdrop.classList.add("is-live");
+      els.cameraStream.onload = function () {
+        state.cameraStreamAt = Date.now();
+      };
       els.cameraStream.src = url;
       startLandmarkStream(url);
       els.cameraStream.onerror = function () {
         state.cameraStreamError = true;
         state.cameraStreamErrorAt = Date.now();
         state.cameraStreamKey = "";
+        state.cameraStreamAt = 0;
         stopLandmarkStream();
         els.cameraStream.hidden = true;
         els.cameraStream.removeAttribute("src");
@@ -3130,18 +3194,23 @@
   }
 
   async function flushPendingMessages() {
-    if (!state.pendingMessages.length) return;
-    while (state.pendingMessages.length && !state.sending) {
-      const item = state.pendingMessages[0];
-      try {
-        await Api.rpc("send_message", {
-          text: item.text,
-          mode: item.mode || state.mode,
-        });
-        state.pendingMessages.shift();
-      } catch (error) {
-        break;
+    if (state.flushing || !state.pendingMessages.length) return;
+    state.flushing = true;
+    try {
+      while (state.pendingMessages.length && !state.sending) {
+        const item = state.pendingMessages[0];
+        try {
+          await Api.rpc("send_message", {
+            text: item.text,
+            mode: item.mode || state.mode,
+          });
+          state.pendingMessages.shift();
+        } catch (error) {
+          break;
+        }
       }
+    } finally {
+      state.flushing = false;
     }
     if (!state.pendingMessages.length) {
       toast("Очередь сообщений отправлена.", "success");
@@ -3546,7 +3615,9 @@
   async function refreshTasks() {
     try {
       const data = await Api.rpc("poll");
-      if (data && data.snapshot) applySnapshot(data.snapshot);
+      // poll() двигает серверный курсор событий: их нужно обработать,
+      // иначе события между опросами были бы потеряны.
+      consumePollData(data);
       toast("Список задач обновлён.", "success");
     } catch (error) {
       toast(error.message, "error");
@@ -3855,10 +3926,12 @@
     });
 
     els.chatInput.addEventListener("keydown", function (event) {
-      if (event.key === "Enter" && !event.shiftKey) {
-        event.preventDefault();
-        sendMessage();
-      }
+      if (event.key !== "Enter" || event.shiftKey) return;
+      // IME (русская/китайская раскладка, мобильные клавиатуры):
+      // Enter во время композиции не должен отправлять сообщение.
+      if (event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      if (!event.repeat) sendMessage();
     });
 
     els.modeSelect.addEventListener("change", function () {
@@ -4118,8 +4191,11 @@
         openCameraDrawer(false);
         return;
       }
-      if (event.key === "Escape" && state.cameraLegendOpen) {
-        openCameraLegend(false);
+      if (event.key === "Escape" && state.onboardingMode) {
+        if (state.onboardingMode !== "required") closeOnboarding();
+        return;
+      }
+      if (state.onboardingMode || event.isComposing) {
         return;
       }
       const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(
@@ -4147,6 +4223,17 @@
 
   function init() {
     wireEvents();
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) {
+        state.pollPaused = true;
+        return;
+      }
+      if (state.polling && state.pollPaused) {
+        state.pollPaused = false;
+        poll();
+      }
+      cameraStreamWatchdog();
+    });
     initPerfLite();
     initCameraPrefs();
     document.body.dataset.page = state.page;

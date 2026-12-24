@@ -115,7 +115,7 @@ def _detect_chat_id_unlocked(token):
         response = requests.get(
             f"https://api.telegram.org/bot{token}/getUpdates",
             params={"timeout": 0, "allowed_updates": '["message"]'},
-            timeout=15,
+            timeout=(5, 15),
         )
         data = response.json()
     except Exception as error:
@@ -196,7 +196,7 @@ def _send(token, chat, text):
         response = requests.post(
             f"https://api.telegram.org/bot{token}/sendMessage",
             json={"chat_id": chat, "text": text[:4000]},
-            timeout=15,
+            timeout=(5, 15),
         )
         response.raise_for_status()
         try:

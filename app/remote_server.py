@@ -493,7 +493,7 @@ def _remote_policy():
     return None  # явное remote.read_only: false — без ограничений
 
 
-def make_handler(bridge, token, allowed_methods=None):
+def make_handler(bridge, token, allowed_methods=None, stop_event=None):
     token_bytes = token.encode("utf-8")
 
     class RemoteHandler(BaseHTTPRequestHandler):
@@ -516,7 +516,7 @@ def make_handler(bridge, token, allowed_methods=None):
             self.end_headers()
             self.wfile.write(body)
 
-        def _send_html(self, body, status=200):
+        def _send_html(self, body, status=200, headers=None):
             payload = body.encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -524,12 +524,22 @@ def make_handler(bridge, token, allowed_methods=None):
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(payload)
 
         def _is_secure(self):
-            proto = self.headers.get("X-Forwarded-Proto") or ""
-            return proto.split(",")[0].strip().lower() == "https"
+            peer = self.client_address[0] if self.client_address else ""
+            if peer in _trusted_proxies():
+                proto = self.headers.get("X-Forwarded-Proto") or ""
+                return proto.split(",")[0].strip().lower() == "https"
+            # Прямой клиент не может подделать X-Forwarded-Proto и
+            # заставить выставить Secure-cookie поверх HTTP.
+            try:
+                return bool(self.connection.cipher())
+            except Exception:
+                return False
 
         def _cookie_header(self, value):
             flags = "Path=/; HttpOnly; SameSite=Strict"
@@ -870,7 +880,12 @@ def make_handler(bridge, token, allowed_methods=None):
                 return
             if not self._authorized():
                 if path in {"/", "/index.html"}:
-                    self._send_html(LOGIN_PAGE)
+                    # Метка нужна service worker'у: страницу входа нельзя
+                    # класть в офлайн-кэш вместо приложения.
+                    self._send_html(
+                        LOGIN_PAGE,
+                        headers={"X-Jarvis-Login": "1"},
+                    )
                 else:
                     self._reject()
                 return
@@ -887,7 +902,11 @@ def make_handler(bridge, token, allowed_methods=None):
                     wait = 25.0
                 from app import call_service
 
-                state = call_service.wait_for_change(after, timeout=wait)
+                state = call_service.wait_for_change(
+                    after,
+                    timeout=wait,
+                    stop_event=stop_event,
+                )
                 self._send_json({"ok": True, **state})
                 return
             if path.startswith("/call/tts/"):
@@ -1003,14 +1022,38 @@ def make_handler(bridge, token, allowed_methods=None):
         def _read_body(self, limit):
             try:
                 length = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                length = 0
-            if length <= 0 or length > limit:
+            except (TypeError, ValueError):
+                self.close_connection = True
+                return None
+            if length <= 0:
+                return None
+            if length > limit:
+                # Не читаем гигантское тело целиком. Небольшой излишек
+                # вычитываем, чтобы не сбить keep-alive; иначе соединение
+                # закрываем, чтобы остаток тела не попал в следующий запрос.
+                self.close_connection = True
+                if length <= 1024 * 1024:
+                    remaining = length
+                    while remaining > 0:
+                        try:
+                            chunk = self.rfile.read(
+                                min(remaining, 65536)
+                            )
+                        except OSError:
+                            break
+                        if not chunk:
+                            break
+                        remaining -= len(chunk)
                 return None
             try:
-                return self.rfile.read(length)
+                data = self.rfile.read(length)
             except OSError:
+                self.close_connection = True
                 return None
+            if data is None or len(data) != length:
+                self.close_connection = True
+                return None
+            return data
 
         def _transcribe_audio(self, audio_bytes):
             """Распознаёт аудио с телефона через STT-пайплайн JARVIS.
@@ -1063,7 +1106,33 @@ def make_handler(bridge, token, allowed_methods=None):
             if audio.size < 1600:  # < 0.1 c
                 return None, "Слишком короткая запись."
             text = listener._transcribe(audio)
+            if not text:
+                error = str(
+                    getattr(listener, "last_transcribe_error", "")
+                    or getattr(listener, "last_error", "")
+                    or ""
+                ).strip()
+                if error:
+                    return None, error
             return (text or ""), None
+
+        def _stt_error_status(self, error):
+            from app.main import get_listener
+
+            listener = get_listener()
+            code = (
+                str(getattr(listener, "last_error_code", "") or "")
+                if listener is not None
+                else ""
+            )
+            text = str(error or "")
+            if "STT недоступен" in text or code in {"auth", "unavailable"}:
+                return 503
+            if code == "rate_limit":
+                return 429
+            if code in {"network", "error", "local"}:
+                return 502
+            return 400
 
         def do_POST(self):
             parsed = urlparse(self.path)
@@ -1142,9 +1211,7 @@ def make_handler(bridge, token, allowed_methods=None):
                         return
                     text, error = self._transcribe_audio(body)
                     if error:
-                        status = (
-                            503 if "STT недоступен" in str(error) else 400
-                        )
+                        status = self._stt_error_status(error)
                         self._send_json(
                             {"ok": False, "error": error}, status
                         )
@@ -1231,7 +1298,10 @@ def make_handler(bridge, token, allowed_methods=None):
                     return
                 text, error = self._transcribe_audio(body)
                 if error:
-                    self._send_json({"ok": False, "error": error}, 400)
+                    self._send_json(
+                        {"ok": False, "error": error},
+                        self._stt_error_status(error),
+                    )
                     return
                 self._send_json({"ok": True, "text": text})
                 return
@@ -1358,7 +1428,13 @@ class RemoteServer:
         self.port = port
         self.token = get_remote_token()
         self.allowed_methods = _remote_policy
-        handler = make_handler(bridge, self.token, self.allowed_methods)
+        self._stop_event = threading.Event()
+        handler = make_handler(
+            bridge,
+            self.token,
+            self.allowed_methods,
+            stop_event=self._stop_event,
+        )
         self._server = ThreadingHTTPServer((host, port), handler)
         # Порт 0 означает «любой свободный»: фиксируем фактический.
         self.port = self._server.server_address[1]
@@ -1387,6 +1463,7 @@ class RemoteServer:
     def start(self):
         if self._thread is not None:
             return
+        self._stop_event.clear()
         self._thread = threading.Thread(
             target=self._server.serve_forever,
             name="JARVIS-Remote",
@@ -1405,6 +1482,11 @@ class RemoteServer:
             )
 
     def stop(self):
+        # Будим long-poll /call/events, иначе shutdown ждёт до 30 c.
+        try:
+            self._stop_event.set()
+        except Exception:
+            pass
         try:
             self._server.shutdown()
         except Exception:
@@ -1413,6 +1495,13 @@ class RemoteServer:
             self._server.server_close()
         except Exception:
             pass
+        thread = self._thread
+        self._thread = None
+        if thread is not None and thread is not threading.current_thread():
+            try:
+                thread.join(timeout=2.0)
+            except Exception:
+                pass
 
 
 def write_status(server):

@@ -12,6 +12,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioRecord;
@@ -108,7 +109,9 @@ public class IncomingCallActivity extends Activity implements CallController.Lis
     private boolean timerRunning = false;
     private long connectedAt = 0L;
     private int audioRetryCount = 0;
+    private long audioWaitStartedAt = 0L;
     private Runnable audioRetryRunnable;
+    private static final long AUDIO_WAIT_MS = 20_000L;
 
     // Живой разговор
     private volatile boolean callActive = false;
@@ -148,17 +151,25 @@ public class IncomingCallActivity extends Activity implements CallController.Lis
         super.onCreate(savedInstanceState);
         configureWindow();
         controller = CallController.get(this);
-        if (controller.activeCall() == null) {
+        JSONObject active = controller.activeCall();
+        if (active == null) {
+            finish();
+            return;
+        }
+        Intent intent = getIntent();
+        String expectedId = intent == null ? ""
+                : intent.getStringExtra(CallController.EXTRA_CALL_ID);
+        if (expectedId != null && !expectedId.isEmpty()
+                && !expectedId.equals(active.optString("id", ""))) {
+            // Уведомление от старого звонка, пока активен другой.
             finish();
             return;
         }
         buildUi();
         controller.setListener(this);
-        Intent intent = getIntent();
         if (intent != null
                 && intent.getBooleanExtra(CallController.EXTRA_AUTO_ANSWER, false)
-                && call != null
-                && "ringing".equals(call.optString("state", ""))) {
+                && "ringing".equals(active.optString("state", ""))) {
             Log.i("JarvisCall", "auto_answer extra in onCreate");
             localAnswered = true;
             controller.answer();
@@ -175,6 +186,12 @@ public class IncomingCallActivity extends Activity implements CallController.Lis
         JSONObject active = controller.activeCall();
         if (active == null) {
             finish();
+            return;
+        }
+        String expectedId = intent == null ? ""
+                : intent.getStringExtra(CallController.EXTRA_CALL_ID);
+        if (expectedId != null && !expectedId.isEmpty()
+                && !expectedId.equals(active.optString("id", ""))) {
             return;
         }
         if (intent != null
@@ -510,6 +527,7 @@ public class IncomingCallActivity extends Activity implements CallController.Lis
             sessionStarted = false;
             messageStarted = false;
             audioRetryCount = 0;
+            audioWaitStartedAt = 0L;
             callActive = false;
             stopListening();
             stopTimer();
@@ -615,10 +633,55 @@ public class IncomingCallActivity extends Activity implements CallController.Lis
                 audioManager = (AudioManager) getSystemService(
                         Context.AUDIO_SERVICE);
             }
-            if (audioManager != null) {
-                audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                audioManager.setSpeakerphoneOn(enabled);
+            if (audioManager == null) {
+                return;
             }
+            audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            speakerOn = enabled;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (enabled) {
+                    AudioDeviceInfo speaker = findBuiltinSpeaker();
+                    if (speaker != null
+                            && audioManager.setCommunicationDevice(speaker)) {
+                        return;
+                    }
+                } else {
+                    audioManager.clearCommunicationDevice();
+                }
+            }
+            audioManager.setSpeakerphoneOn(enabled);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private AudioDeviceInfo findBuiltinSpeaker() {
+        try {
+            AudioManager manager = audioManager();
+            if (manager == null) {
+                return null;
+            }
+            for (AudioDeviceInfo device : manager.getDevices(
+                    AudioManager.GET_DEVICES_OUTPUTS)) {
+                if (device.getType()
+                        == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                    return device;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private void resetCallAudioRoute() {
+        try {
+            if (audioManager == null) {
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager.clearCommunicationDevice();
+            }
+            audioManager.setSpeakerphoneOn(false);
+            audioManager.setMode(AudioManager.MODE_NORMAL);
         } catch (Exception ignored) {
         }
     }
@@ -771,7 +834,11 @@ public class IncomingCallActivity extends Activity implements CallController.Lis
             startAudioDownload(audioUrl, text);
             return;
         }
-        if (audioRetryCount < 8) {
+        long now = SystemClock.elapsedRealtime();
+        if (audioWaitStartedAt == 0L) {
+            audioWaitStartedAt = now;
+        }
+        if (now - audioWaitStartedAt < AUDIO_WAIT_MS) {
             audioRetryCount++;
             if (audioRetryRunnable != null) {
                 handler.removeCallbacks(audioRetryRunnable);
@@ -791,9 +858,11 @@ public class IncomingCallActivity extends Activity implements CallController.Lis
                     speakWithTts(text);
                 }
             };
-            handler.postDelayed(audioRetryRunnable, 400);
+            handler.postDelayed(audioRetryRunnable, 500);
             return;
         }
+        // Аудио-приветствие так и не появилось за ~20 c — не держим
+        // пользователя в тишине, озвучиваем системным TTS.
         messageStarted = true;
         speakWithTts(text);
     }
@@ -1154,13 +1223,21 @@ public class IncomingCallActivity extends Activity implements CallController.Lis
         if (recognizer == null) {
             return;
         }
-        if (speechRecognizer == recognizer) {
+        boolean current = speechRecognizer == recognizer;
+        if (current) {
             speechRecognizer = null;
             recognizerListening = false;
         }
         try {
             recognizer.destroy();
         } catch (Exception ignored) {
+        } finally {
+            if (current) {
+                // Возвращаем громкость системных потоков сразу после
+                // окончания распознавания (в т.ч. при ошибке), иначе
+                // они остаются приглушёнными до TTS или guard-таймаута.
+                restoreRecognizerSounds();
+            }
         }
     }
 
@@ -1809,21 +1886,20 @@ public class IncomingCallActivity extends Activity implements CallController.Lis
 
     @Override
     protected void onDestroy() {
-        callActive = false;
-        if (controller != null) {
-            controller.clearListener(this);
-        }
-        stopListening();
-        handler.removeCallbacksAndMessages(null);
-        stopAudio();
-        stopPulse();
         try {
-            if (audioManager != null) {
-                audioManager.setSpeakerphoneOn(false);
-                audioManager.setMode(AudioManager.MODE_NORMAL);
+            callActive = false;
+            if (controller != null) {
+                controller.clearListener(this);
             }
-        } catch (Exception ignored) {
+            stopListening();
+            handler.removeCallbacksAndMessages(null);
+            stopAudio();
+            stopPulse();
+        } finally {
+            // Всегда возвращаем аудиомаршрут и освобождаем MediaPlayer,
+            // даже если cleanup бросил исключение.
+            resetCallAudioRoute();
+            super.onDestroy();
         }
-        super.onDestroy();
     }
 }

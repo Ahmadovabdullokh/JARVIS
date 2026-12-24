@@ -5,8 +5,11 @@ import time
 import uuid
 from pathlib import Path
 
+from app.logging import get_logger
 from app.paths import DATA_DIR
 from app.safety import redact_secrets
+
+log = get_logger(__name__)
 
 CONTINUATION_PREFIXES = (
     "продолж",
@@ -93,9 +96,16 @@ class CodeAgentState:
                 ),
                 encoding="utf-8",
             )
-            temp.replace(self.path)
-        except OSError:
-            pass
+            for attempt in range(3):
+                try:
+                    temp.replace(self.path)
+                    break
+                except PermissionError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(0.02)
+        except OSError as error:
+            log.info("[CODE STATE] Не удалось сохранить состояние: %s", error)
         self._publish(payload)
 
     def set_publisher(self, publisher):

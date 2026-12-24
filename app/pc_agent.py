@@ -1368,6 +1368,8 @@ class PCAgent:
                 "no_warnings": True,
                 "extract_flat": True,
                 "skip_download": True,
+                "socket_timeout": 15,
+                "retries": 1,
             }
 
             with yt_dlp.YoutubeDL(
@@ -3780,19 +3782,17 @@ class PCAgent:
                 if isinstance(verdict, str):
                     return verdict
 
-            started = time.time()
-            try:
+            cancel_event = getattr(
+                self.registry.context, "cancel_event", None
+            )
+            if cancel_event is not None and cancel_event.is_set():
+                return "Выполнение остановлено пользователем."
 
-                result = tools[name](**arguments)
-
-            except Exception as e:
-
-                result = (
-                    f"Ошибка выполнения "
-                    f"команды {name}: {e}"
-                )
-
-            elapsed = time.time() - started
+            result_obj = self.registry.run_handler(spec, arguments)
+            result = result_obj.to_text()
+            elapsed = result_obj.elapsed
+            if result_obj.status == "cancelled":
+                return result
             if self.safety is not None:
                 result = self.safety.after_tool(
                     spec,
@@ -3802,7 +3802,8 @@ class PCAgent:
                 )
 
             ok = (
-                result != "__USER_CANCELLED__"
+                result_obj.status == "ok"
+                and result != "__USER_CANCELLED__"
                 and not str(result).startswith("Ошибка")
             )
             if ok and self._is_untrusted(name):

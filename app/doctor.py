@@ -25,7 +25,31 @@ def _optional(module_name):
         return False
 
 
-def run_checks():
+def _http_check(name, url, headers, hint):
+    import requests
+
+    try:
+        response = requests.get(url, headers=headers, timeout=6)
+    except Exception as error:
+        return _check(
+            name,
+            False,
+            f"сетевая ошибка: {type(error).__name__}: {error}",
+            hint,
+        )
+    if response.status_code == 200:
+        return _check(name, True, f"HTTP 200 ({url})")
+    detail = f"HTTP {response.status_code}"
+    try:
+        text = str(response.text or "").strip().replace("\n", " ")[:200]
+        if text:
+            detail += f": {text}"
+    except Exception:
+        pass
+    return _check(name, False, detail, hint)
+
+
+def run_checks(online=False):
     checks = []
 
     try:
@@ -70,6 +94,22 @@ def run_checks():
                 False,
                 "config.json не найден",
                 "Скопируйте config.example.json в config.json.",
+            )
+        )
+
+    if config:
+        try:
+            from app.config import validate_config
+
+            warnings = validate_config(config)
+        except Exception as error:
+            warnings = [f"проверка не выполнена: {error}"]
+        checks.append(
+            _check(
+                "Валидация конфига",
+                not warnings,
+                "замечаний нет" if not warnings else "; ".join(warnings),
+                "Исправьте значения в config.json.",
             )
         )
 
@@ -314,6 +354,42 @@ def run_checks():
         )
     )
 
+    if online:
+        try:
+            from app import proxy
+
+            proxy.refresh()
+        except Exception:
+            pass
+        if deepseek_api_key and not llm_local:
+            llm_url = str(
+                llm_config.get("base_url")
+                or "https://api.deepseek.com/chat/completions"
+            ).strip()
+            models_url = (
+                llm_url.rsplit("/chat/completions", 1)[0].rstrip("/")
+                + "/models"
+            )
+            checks.append(
+                _http_check(
+                    "DeepSeek API (онлайн)",
+                    models_url,
+                    {
+                        "Authorization": f"Bearer {deepseek_api_key}",
+                    },
+                    "Проверьте DEEPSEEK_API_KEY и доступ к сети.",
+                )
+            )
+        if groq_api_key:
+            checks.append(
+                _http_check(
+                    "Groq API (онлайн)",
+                    "https://api.groq.com/openai/v1/models",
+                    {"Authorization": f"Bearer {groq_api_key}"},
+                    "Проверьте GROQ_API_KEY и доступ к сети.",
+                )
+            )
+
     return checks
 
 
@@ -335,7 +411,8 @@ def format_report(checks=None):
 
 
 def main():
-    checks = run_checks()
+    online = "--online" in sys.argv[1:]
+    checks = run_checks(online=online)
     print(format_report(checks))
     return 0 if all(item["ok"] for item in checks) else 1
 

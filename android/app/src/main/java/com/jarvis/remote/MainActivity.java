@@ -192,7 +192,7 @@ public class MainActivity extends Activity {
         setContentView(root);
 
         requestPermissions();
-        startService(new Intent(this, RemoteService.class));
+        startRemoteService();
         registerNetworkCallback();
 
         base = PairLink.normalizeBase(prefs().getString(KEY_URL, ""));
@@ -286,12 +286,29 @@ public class MainActivity extends Activity {
                     ui.post(this::connect);
                 })
                 .setNegativeButton("Отмена", (dialog, which) -> {
-                    if (base.isEmpty() || token.isEmpty()) {
+                    if (!base.isEmpty() && !token.isEmpty()) {
+                        // Отмена сопряжения не должна оставлять уже
+                        // настроенное приложение в OFFLINE без опроса.
+                        ui.post(this::connect);
+                    } else {
                         ui.post(this::showSettings);
                     }
                 })
                 .setCancelable(false)
                 .show();
+    }
+
+    private void startRemoteService() {
+        Intent service = new Intent(this, RemoteService.class);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(service);
+            } else {
+                startService(service);
+            }
+        } catch (Exception ignored) {
+            // Сервис уже запущен или система отложила старт.
+        }
     }
 
     private String clipboardText() {
@@ -615,6 +632,15 @@ public class MainActivity extends Activity {
             showSettings();
             return;
         }
+        if (!PairLink.isAllowedBase(base)) {
+            setOnline(false, "Нужен HTTPS (HTTP только для локальной сети)");
+            showSettings();
+            return;
+        }
+        if (!fallbackBase.isEmpty()
+                && !PairLink.isAllowedBase(fallbackBase)) {
+            fallbackBase = "";
+        }
         generation++;
         polling = false;
         final int gen = generation;
@@ -644,12 +670,9 @@ public class MainActivity extends Activity {
                             if (gen != generation) {
                                 return;
                             }
-                            // Меняем адреса местами: следующий запуск
-                            // снова попробует публичный туннель первым.
-                            prefs().edit()
-                                    .putString(KEY_URL, fallback)
-                                    .putString(KEY_FALLBACK, primary)
-                                    .apply();
+                            // Меняем адреса только в памяти: в prefs
+                            // остаётся публичный URL, и следующий запуск
+                            // снова попробует его первым.
                             base = fallback;
                             fallbackBase = primary;
                             applyBootstrap(boot);
@@ -1323,11 +1346,23 @@ public class MainActivity extends Activity {
                                 Toast.LENGTH_SHORT).show();
                         return;
                     }
+                    if (!PairLink.isAllowedBase(url)) {
+                        Toast.makeText(this,
+                                "HTTP без шифрования допустим только для "
+                                        + "локальной сети; для публичного "
+                                        + "адреса нужен HTTPS.",
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
                     if (url.startsWith("http://")) {
                         Toast.makeText(this,
                                 "HTTP без шифрования. Используйте только "
                                         + "в доверенной домашней Wi-Fi сети.",
                                 Toast.LENGTH_LONG).show();
+                    }
+                    if (!fallback.isEmpty()
+                            && !PairLink.isAllowedBase(fallback)) {
+                        fallback = "";
                     }
                     android.content.SharedPreferences.Editor editor =
                             prefs().edit()
@@ -1452,7 +1487,7 @@ public class MainActivity extends Activity {
                 conn = (HttpURLConnection) new URL(base + "/stt")
                         .openConnection();
                 conn.setConnectTimeout(10000);
-                conn.setReadTimeout(60000);
+                conn.setReadTimeout(120000);
                 conn.setRequestMethod("POST");
                 conn.setDoOutput(true);
                 conn.setFixedLengthStreamingMode(audio.length);
@@ -1488,6 +1523,13 @@ public class MainActivity extends Activity {
             } finally {
                 if (conn != null) {
                     conn.disconnect();
+                }
+                // Запись голоса больше не нужна: не копим voice.m4a.
+                try {
+                    if (file != null && file.exists()) {
+                        file.delete();
+                    }
+                } catch (Exception ignored) {
                 }
                 ui.postDelayed(hideTyping, 800L);
             }

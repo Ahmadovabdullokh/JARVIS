@@ -113,25 +113,42 @@ class ForegroundWatcher:
         self._snapshot = None
 
     def start(self):
-        if self._thread is not None and self._thread.is_alive():
-            return
-        self._stop.clear()
-        self._thread = threading.Thread(
-            target=self._loop,
-            name="JARVIS-ForegroundWatch",
-            daemon=True,
-        )
-        self._thread.start()
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            stop_event = threading.Event()
+            self._stop = stop_event
+            thread = threading.Thread(
+                target=self._loop,
+                args=(stop_event,),
+                name="JARVIS-ForegroundWatch",
+                daemon=True,
+            )
+            self._thread = thread
+            thread.start()
 
     def stop(self):
-        self._stop.set()
-        thread = self._thread
-        if thread is not None:
+        with self._lock:
+            stop_event = self._stop
+            stop_event.set()
+            thread = self._thread
+        if (
+            thread is not None
+            and thread is not threading.current_thread()
+        ):
             thread.join(timeout=1.0)
-        self._thread = None
+        with self._lock:
+            if self._thread is thread and (
+                thread is None or not thread.is_alive()
+            ):
+                self._thread = None
 
-    def _loop(self):
-        while not self._stop.is_set():
+    def _loop(self, stop_event):
+        current = threading.current_thread()
+        while not stop_event.is_set():
+            with self._lock:
+                if self._thread is not current:
+                    return
             try:
                 self.poll_once()
             except Exception as error:
@@ -140,7 +157,7 @@ class ForegroundWatcher:
                     type(error).__name__,
                     error,
                 )
-            self._stop.wait(self.interval)
+            stop_event.wait(self.interval)
 
     def poll_once(self):
         import win32gui

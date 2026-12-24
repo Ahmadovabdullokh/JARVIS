@@ -17,7 +17,7 @@ SECRET_VALUE_RES = (
     re.compile(r"\b(gsk_[A-Za-z0-9_\-]{10,})\b"),
     re.compile(r"\b(sk-[A-Za-z0-9_\-]{10,})\b"),
     re.compile(r"\b(Bearer\s+)[A-Za-z0-9._\-]{10,}", re.IGNORECASE),
-    re.compile(r"\b\d{8,12}:[A-Za-z0-9_\-]{30,}\b"),
+    re.compile(r"(?<!\d)\d{8,12}:[A-Za-z0-9_\-]{30,}\b"),
     re.compile(
         r"https://(?:discord|discordapp)\.com/api/webhooks/\S+",
         re.IGNORECASE,
@@ -251,13 +251,35 @@ class SafetyManager:
                 return False
 
         try:
-            result = ctypes.windll.user32.MessageBoxW(
-                None,
-                prompt,
-                "Подтверждение JARVIS",
-                0x00000004 | 0x00000030 | 0x00040000,
+            # Диалог показываем в отдельном потоке с ограниченным
+            # ожиданием: зависший MessageBox не должен навсегда занимать
+            # воркер инструментов (например, при вложенном вызове).
+            outcome = {"ok": False}
+
+            def _ask_windows():
+                try:
+                    outcome["ok"] = (
+                        ctypes.windll.user32.MessageBoxW(
+                            None,
+                            prompt,
+                            "Подтверждение JARVIS",
+                            0x00000004 | 0x00000030 | 0x00040000,
+                        )
+                        == 6
+                    )
+                except Exception:
+                    outcome["ok"] = False
+
+            asker = threading.Thread(
+                target=_ask_windows,
+                name="JARVIS-Confirm",
+                daemon=True,
             )
-            return result == 6
+            asker.start()
+            asker.join(timeout=60.0)
+            if asker.is_alive():
+                return False
+            return bool(outcome["ok"])
         except Exception:
             print(f"[CONFIRM] {prompt}")
             try:

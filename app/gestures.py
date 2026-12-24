@@ -1406,7 +1406,8 @@ class GestureService:
             if not self._camera.is_running():
                 self._error = "Сначала включите камеру."
                 return self.status()
-            self._stop.clear()
+            stop_event = threading.Event()
+            self._stop = stop_event
             self._error = ""
             self._fps_mark = time.monotonic()
             self._frames = 0
@@ -1435,6 +1436,7 @@ class GestureService:
             self._queue = queue.Queue(maxsize=2)
             self._thread = threading.Thread(
                 target=self._worker,
+                args=(stop_event,),
                 name="JARVIS-Gestures",
                 daemon=True,
             )
@@ -1663,26 +1665,35 @@ class GestureService:
         if camera is not None:
             camera.unsubscribe(self._on_frame)
 
-    def _worker(self):
+    def _worker(self, stop_event=None):
+        stop_event = stop_event or self._stop
+        current = threading.current_thread()
         try:
             mp, landmarker = self._ensure_landmarker()
         except Exception as error:
-            self._error = f"{type(error).__name__}: {error}"
-            log.info("[GESTURES] Не удалось загрузить MediaPipe: %s", self._error)
+            message = f"{type(error).__name__}: {error}"
+            with self._lock:
+                self._error = message
+            log.info("[GESTURES] Не удалось загрузить MediaPipe: %s", message)
             self._finish_worker()
             return
 
         log.info("[GESTURES] MediaPipe готов.")
         try:
-            while not self._stop.is_set():
+            while not stop_event.is_set():
+                with self._lock:
+                    if self._thread is not current:
+                        break
                 try:
                     frame = self._queue.get(timeout=0.25)
                 except queue.Empty:
                     continue
                 self._process(mp, landmarker, frame)
         except Exception as error:
-            self._error = f"{type(error).__name__}: {error}"
-            log.info("[GESTURES] Критическая ошибка: %s", self._error)
+            message = f"{type(error).__name__}: {error}"
+            with self._lock:
+                self._error = message
+            log.info("[GESTURES] Критическая ошибка: %s", message)
             self._discard_landmarker(landmarker)
         finally:
             self._finish_worker()

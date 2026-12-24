@@ -55,6 +55,7 @@ def test_refresh_dead_proxy_enables_bypass(monkeypatch):
 
 
 def test_refresh_alive_proxy_restores_bypass(monkeypatch):
+    monkeypatch.setattr(proxy, "_set_proxy_env", lambda *a, **k: None)
     monkeypatch.setattr(
         proxy,
         "proxy_endpoint",

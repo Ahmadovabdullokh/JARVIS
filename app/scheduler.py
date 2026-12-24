@@ -113,7 +113,7 @@ class Scheduler:
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=2.0)
         if executor is not None:
-            executor.shutdown(wait=False)
+            executor.shutdown(wait=False, cancel_futures=True)
         log.info("[SCHEDULER] Остановлен.")
 
     @property
@@ -228,7 +228,10 @@ class Scheduler:
             executor = self._executor
         if executor is None:
             raise RuntimeError("Планировщик не запущен.")
-        executor.submit(self._run_job, dict(job))
+        try:
+            executor.submit(self._run_job, dict(job))
+        except RuntimeError as error:
+            raise RuntimeError("Планировщик не запущен.") from error
         return dict(job)
 
     # ------------------------------------------------------------------
@@ -237,26 +240,43 @@ class Scheduler:
 
     def _loop(self):
         while not self._stop.is_set():
-            now = time.time()
-            due = []
-            with self._lock:
-                for job in self._jobs:
-                    if not job.get("enabled", True):
-                        continue
-                    try:
-                        next_run = float(job.get("next_run") or 0)
-                    except (TypeError, ValueError):
-                        next_run = 0.0
-                    if next_run <= now:
-                        due.append(dict(job))
-                        job["next_run"] = self._advance(job, now)
-                        job["last_run"] = now
-                if due:
-                    self._save()
-            executor = self._executor
-            if executor is not None:
-                for job in due:
-                    executor.submit(self._run_job, job)
+            try:
+                if self._thread is not threading.current_thread():
+                    break
+                now = time.time()
+                due = []
+                executor = None
+                with self._lock:
+                    if self._thread is not threading.current_thread():
+                        break
+                    for job in self._jobs:
+                        if not job.get("enabled", True):
+                            continue
+                        try:
+                            next_run = float(job.get("next_run") or 0)
+                        except (TypeError, ValueError):
+                            next_run = 0.0
+                        if next_run <= now:
+                            due.append(dict(job))
+                            job["next_run"] = self._advance(job, now)
+                            job["last_run"] = now
+                    if due:
+                        self._save()
+                        executor = self._executor
+                if due and executor is not None:
+                    for job in due:
+                        try:
+                            executor.submit(self._run_job, job)
+                        except RuntimeError:
+                            # Планировщик остановлен между проверкой и
+                            # submit — задание не запускаем.
+                            break
+            except Exception as error:
+                log.info(
+                    "[SCHEDULER] Ошибка цикла: %s: %s",
+                    type(error).__name__,
+                    error,
+                )
             self._stop.wait(1.0)
 
     def _advance(self, job, now):

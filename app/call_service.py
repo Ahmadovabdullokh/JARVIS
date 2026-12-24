@@ -556,7 +556,9 @@ class CallService:
         self._order = []
         self._revision = 0
         self._timers = {}
+        self._timer_gen = {}
         self._pending_ui_events = []
+        self._pending_replies = {}
         self._voice_sessions = {}
         self._tts_entries = {}
 
@@ -577,7 +579,7 @@ class CallService:
         data.pop("task_id", None)
         return data
 
-    def _publish(self, event_type, payload):
+    def _publish(self, event_type, payload, active=None):
         try:
             from app.main import publish_ui_event
 
@@ -587,24 +589,37 @@ class CallService:
                 f"[CALL] Не удалось опубликовать {event_type}: "
                 f"{type(error).__name__}: {error}"
             )
-        try:
-            active = self.current_call() is not None
-        except Exception:
-            active = event_type in {"call_incoming", "call_answered"}
-        _notify_event_listeners(event_type, payload, active)
+        if active is None:
+            try:
+                active = self.current_call() is not None
+            except Exception:
+                active = event_type in {"call_incoming", "call_answered"}
+        _notify_event_listeners(event_type, payload, bool(active))
 
     def _publish_locked(self, event_type, call):
         payload = self.public_call(call)
+        # active фиксируем в момент события: при замене одного звонка
+        # другим call_ended уже не должен выглядеть активным.
+        active = (
+            isinstance(call, dict)
+            and call.get("state") in ACTIVE_STATES
+        )
         # Публикуем после отпускания lock, чтобы UI-обработчик не ждал.
-        self._pending_ui_events.append((event_type, payload))
+        self._pending_ui_events.append((event_type, payload, active))
+
+    def _take_pending_events_locked(self):
+        pending = list(self._pending_ui_events)
+        self._pending_ui_events = []
+        return pending
+
+    def _flush_pending(self, pending):
+        for event_type, payload, active in pending or []:
+            self._publish(event_type, payload, active)
 
     def _flush_ui_events(self):
-        pending = getattr(self, "_pending_ui_events", None)
-        if not pending:
-            return
-        self._pending_ui_events = []
-        for event_type, payload in pending:
-            self._publish(event_type, payload)
+        with self._lock:
+            pending = self._take_pending_events_locked()
+        self._flush_pending(pending)
 
     def state_payload(self):
         with self._lock:
@@ -631,6 +646,10 @@ class CallService:
             if after is not None:
                 deadline = time.monotonic() + timeout
                 while self._revision <= after:
+                    # Рестарт сервера или reset() сбросил ревизию: клиент
+                    # со старым after не должен ждать до таймаута.
+                    if after > self._revision:
+                        break
                     if stop_event is not None and stop_event.is_set():
                         break
                     remaining = deadline - time.monotonic()
@@ -759,22 +778,21 @@ class CallService:
             self._revision_bump_locked()
             if phone_outgoing:
                 self._publish_locked("call_answered", call)
+                self._schedule_ttl_locked(call, cfg)
             else:
                 self._publish_locked("call_incoming", call)
                 ring_timeout = max(
                     5, int(cfg.get("ring_timeout_seconds", 45))
                 )
-                timer = threading.Timer(
+                self._schedule_timer_locked(
+                    call_id,
                     ring_timeout,
+                    f"JARVIS-CallRing-{call_id}",
                     self._ring_timeout,
-                    args=(call_id,),
                 )
-                timer.daemon = True
-                timer.name = f"JARVIS-CallRing-{call_id}"
-                self._timers[call_id] = timer
-                timer.start()
-            self._flush_ui_events()
+            pending_events = self._take_pending_events_locked()
 
+        self._flush_pending(pending_events)
         self._cleanup_audio()
         if cfg.get("audio", True):
             thread = threading.Thread(
@@ -1010,8 +1028,26 @@ class CallService:
                     break
                 yield chunk
         finally:
+            # Закрываем async-генератор и оставшиеся задачи (aiohttp-сессия
+            # edge_tts), иначе при обрыве соединения остаются
+            # "Unclosed client session" и "Task was destroyed".
             try:
                 loop.run_until_complete(agen.aclose())
+            except Exception:
+                pass
+            try:
+                pending = [
+                    task
+                    for task in asyncio.all_tasks(loop)
+                    if not task.done()
+                ]
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    loop.run_until_complete(
+                        asyncio.gather(*pending, return_exceptions=True)
+                    )
+                loop.run_until_complete(loop.shutdown_asyncgens())
             except Exception:
                 pass
             try:
@@ -1046,7 +1082,7 @@ class CallService:
                 self._voice_sessions[call["id"]] = session
             return self.public_call(call), session
 
-    def _ask_pc_agent(self, text, timeout=None):
+    def _ask_pc_agent(self, text, timeout=None, call_id=""):
         """Передаёт реплику в обычный чат ПК и ждёт ответ агента.
 
         Возвращает:
@@ -1068,37 +1104,62 @@ class CallService:
 
         done = threading.Event()
         answer = {}
+        call_key = str(call_id or "").strip()
+
+        def abort():
+            if not done.is_set():
+                answer["aborted"] = True
+                done.set()
 
         def on_reply(message):
             answer["text"] = str(message or "")
             done.set()
 
+        # main.py берёт call_id из on_reply (без изменения сигнатуры
+        # submit_chat_message, которую используют тесты) и отбрасывает
+        # устаревшую реплику, если звонок уже завершён.
+        on_reply.call_id = call_key
+        on_reply.abort = abort
+        if call_key:
+            with self._lock:
+                self._pending_replies.setdefault(call_key, []).append(abort)
         try:
-            accepted = submit_chat_message(
-                text,
-                mode=None,
-                on_reply=on_reply,
-                source="call",
-            )
-        except Exception as error:
-            log.info(
-                "[CALL] Реплика не передана агенту: %s: %s",
-                type(error).__name__,
-                error,
-            )
-            return None
-        if not accepted:
-            return None
+            try:
+                accepted = submit_chat_message(
+                    text,
+                    mode=None,
+                    on_reply=on_reply,
+                    source="call",
+                )
+            except Exception as error:
+                log.info(
+                    "[CALL] Реплика не передана агенту: %s: %s",
+                    type(error).__name__,
+                    error,
+                )
+                return None
+            if not accepted:
+                return None
 
-        wait = VOICE_AGENT_TIMEOUT if timeout is None else float(timeout)
-        if not done.wait(max(0.05, wait)):
-            log.info(
-                "[CALL] Агент не ответил за %.0f c: задача продолжается "
-                "в чате на компьютере.",
-                wait,
+            wait = (
+                VOICE_AGENT_TIMEOUT if timeout is None else float(timeout)
             )
-            return ""
-        return str(answer.get("text") or "").strip()
+            if not done.wait(max(0.05, wait)):
+                log.info(
+                    "[CALL] Агент не ответил за %.0f c: задача продолжается "
+                    "в чате на компьютере.",
+                    wait,
+                )
+                return ""
+            return str(answer.get("text") or "").strip()
+        finally:
+            if call_key:
+                with self._lock:
+                    callbacks = self._pending_replies.get(call_key)
+                    if callbacks and abort in callbacks:
+                        callbacks.remove(abort)
+                        if not callbacks:
+                            self._pending_replies.pop(call_key, None)
 
     @staticmethod
     def _llm_call_reply(session, user_text):
@@ -1177,11 +1238,22 @@ class CallService:
                 current = self._match_call_locked(session.call_id)
                 if current is None or current.get("state") != "answered":
                     raise CallInactiveError("Звонок завершён или не активен.")
+                # На время реплики TTL-таймер приостанавливаем, чтобы
+                # долгий ответ агента не завершил звонок.
+                self._cancel_timer_locked(session.call_id)
 
-            # Обычный путь: реплика уходит в тот же агент, что и чат
-            # на ПК, — с инструментами, контекстом и памятью. Телефон
-            # получает тот же ответ в озвучке голосом персонажа.
-            reply_text = self._ask_pc_agent(user_text)
+        try:
+            # session.lock не держим во время ожидания агента (до 100 с):
+            # звонок может завершиться или прийти новая реплика.
+            reply_text = self._ask_pc_agent(
+                user_text,
+                call_id=session.call_id,
+            )
+            with self._lock:
+                current = self._match_call_locked(session.call_id)
+                if current is None or current.get("state") != "answered":
+                    raise CallInactiveError("Звонок завершён или не активен.")
+
             if reply_text is None:
                 # JARVIS ещё не запущен — прежний голосовой путь.
                 reply_text = _clean_speech(
@@ -1193,7 +1265,8 @@ class CallService:
                         "Прости, сейчас не получилось ответить. "
                         "Попробуй сказать ещё раз."
                     )
-                self._remember_turn(session, user_text, reply_text)
+                with session.lock:
+                    self._remember_turn(session, user_text, reply_text)
             elif not reply_text:
                 # Агент принял реплику, но длинная цепочка инструментов
                 # не успела за таймаут: результат появится в чате ПК.
@@ -1208,7 +1281,8 @@ class CallService:
                         "Прости, сейчас не получилось ответить. "
                         "Попробуй сказать ещё раз."
                     )
-                self._remember_turn(session, user_text, reply_text)
+                with session.lock:
+                    self._remember_turn(session, user_text, reply_text)
 
             audio_ready = False
             audio_url = ""
@@ -1217,6 +1291,15 @@ class CallService:
             if calls_config(raw).get("audio", True):
                 turn_id = self._register_tts(reply_text, raw)
                 stream_url = f"/call/tts/{turn_id}.mp3"
+        finally:
+            cfg = calls_config()
+            with self._lock:
+                current = self._match_call_locked(session.call_id)
+                if (
+                    current is not None
+                    and current.get("state") == "answered"
+                ):
+                    self._schedule_ttl_locked(current, cfg)
 
         log.info(
             "[CALL] Реплика в звонке %s: распознано %d симв., "
@@ -1249,6 +1332,47 @@ class CallService:
             except Exception:
                 pass
 
+    def _abort_pending_replies_locked(self, call_id):
+        # Незавершённый запрос реплики к агенту ПК больше не нужен:
+        # будим ожидающий поток, чтобы он не висел до таймаута.
+        callbacks = self._pending_replies.pop(call_id, [])
+        for abort in callbacks:
+            try:
+                abort()
+            except Exception:
+                pass
+
+    def _schedule_timer_locked(self, call_id, delay, name, callback):
+        self._cancel_timer_locked(call_id)
+        token = int(self._timer_gen.get(call_id, 0)) + 1
+        self._timer_gen[call_id] = token
+        timer = threading.Timer(
+            max(0.01, float(delay)),
+            callback,
+            args=(call_id, token),
+        )
+        timer.daemon = True
+        timer.name = name
+        self._timers[call_id] = timer
+        timer.start()
+        return timer
+
+    def _schedule_ttl_locked(self, call, cfg=None):
+        """Watchdog неактивного answered-звонка (call_ttl_seconds)."""
+
+        if not isinstance(call, dict) or call.get("state") != "answered":
+            return
+        if cfg is None:
+            cfg = calls_config()
+        ttl = max(10, min(3600, int(cfg.get("call_ttl_seconds", 120))))
+        call_id = str(call.get("id") or "")
+        self._schedule_timer_locked(
+            call_id,
+            ttl,
+            f"JARVIS-CallTtl-{call_id}",
+            self._ttl_timeout,
+        )
+
     def _finish_locked(self, call, state, publish=True, by=""):
         if call is None or call.get("state") in TERMINAL_STATES:
             return self._current
@@ -1257,22 +1381,44 @@ class CallService:
             call["answered_by"] = by
         call_id = str(call.get("id", ""))
         self._cancel_timer_locked(call_id)
+        self._abort_pending_replies_locked(call_id)
+        self._timer_gen.pop(call_id, None)
         self._voice_sessions.pop(call_id, None)
         self._revision_bump_locked()
         if publish:
             self._publish_locked("call_ended", call)
         return self._current
 
-    def _ring_timeout(self, call_id):
+    def _ring_timeout(self, call_id, token=None):
         with self._lock:
+            if token is not None and self._timer_gen.get(call_id) != token:
+                return
             call = self._history.get(call_id)
             if call is not self._current:
                 return
             if call.get("state") != "ringing":
                 return
             self._finish_locked(call, "missed", publish=True)
-            self._flush_ui_events()
+            pending = self._take_pending_events_locked()
+        self._flush_pending(pending)
         log.info(f"[CALL] Звонок {call_id} пропущен (таймаут).")
+
+    def _ttl_timeout(self, call_id, token=None):
+        with self._lock:
+            if token is not None and self._timer_gen.get(call_id) != token:
+                return
+            call = self._history.get(call_id)
+            if call is not self._current:
+                return
+            if call.get("state") != "answered":
+                return
+            self._finish_locked(call, "ended", publish=True)
+            pending = self._take_pending_events_locked()
+        self._flush_pending(pending)
+        log.info(
+            f"[CALL] Звонок {call_id} завершён по неактивности "
+            "(call_ttl_seconds)."
+        )
 
     def _match_call_locked(self, call_id):
         if self._current is None:
@@ -1283,6 +1429,8 @@ class CallService:
 
     def answer_call(self, call_id=None, by="desktop"):
         speak_text = ""
+        target_id = ""
+        cfg = calls_config()
         with self._lock:
             call = self._match_call_locked(call_id)
             if call is None:
@@ -1291,16 +1439,15 @@ class CallService:
                 call["state"] = "answered"
                 call["answered_by"] = str(by or "desktop")
                 self._cancel_timer_locked(call["id"])
+                self._schedule_ttl_locked(call, cfg)
                 self._revision_bump_locked()
                 self._publish_locked("call_answered", call)
             result = self.public_call(call)
             if call.get("state") == "answered" and str(by) == "desktop":
                 speak_text = str(call.get("text") or "")
                 target_id = str(call["id"])
-            else:
-                speak_text = ""
-                target_id = ""
-            self._flush_ui_events()
+            pending = self._take_pending_events_locked()
+        self._flush_pending(pending)
         if speak_text and target_id:
             threading.Thread(
                 target=self._speak_and_finish,
@@ -1332,8 +1479,10 @@ class CallService:
                 return None
             if call.get("state") == "ringing":
                 self._finish_locked(call, "declined", publish=True, by=by)
-                self._flush_ui_events()
-            return self.public_call(call)
+            pending = self._take_pending_events_locked()
+            result = self.public_call(call)
+        self._flush_pending(pending)
+        return result
 
     def end_call(self, call_id=None, by=""):
         with self._lock:
@@ -1342,8 +1491,10 @@ class CallService:
                 return None
             if call.get("state") in ACTIVE_STATES:
                 self._finish_locked(call, "ended", publish=True, by=by)
-                self._flush_ui_events()
-            return self.public_call(call)
+            pending = self._take_pending_events_locked()
+            result = self.public_call(call)
+        self._flush_pending(pending)
+        return result
 
     def miss_call(self, call_id=None):
         with self._lock:
@@ -1352,8 +1503,10 @@ class CallService:
                 return None
             if call.get("state") == "ringing":
                 self._finish_locked(call, "missed", publish=True)
-                self._flush_ui_events()
-            return self.public_call(call)
+            pending = self._take_pending_events_locked()
+            result = self.public_call(call)
+        self._flush_pending(pending)
+        return result
 
     def ack_call(self, call_id, action, by="android"):
         action = str(action or "").strip().lower()
@@ -1446,6 +1599,7 @@ class CallService:
 
     def reset(self):
         previous = None
+        aborts = []
         with self._lock:
             if self._current is not None and self._current.get(
                 "state"
@@ -1457,6 +1611,10 @@ class CallService:
                 except Exception:
                     pass
             self._timers.clear()
+            self._timer_gen.clear()
+            for callbacks in self._pending_replies.values():
+                aborts.extend(callbacks)
+            self._pending_replies.clear()
             self._current = None
             self._history.clear()
             self._order.clear()
@@ -1464,6 +1622,14 @@ class CallService:
             self._pending_ui_events = []
             self._voice_sessions.clear()
             self._tts_entries.clear()
+            # Будим long-poll'ы: клиенты со старым after должны сразу
+            # получить новый revision, а не ждать таймаута.
+            self._condition.notify_all()
+        for abort in aborts:
+            try:
+                abort()
+            except Exception:
+                pass
         if previous is not None:
             _notify_event_listeners("call_ended", previous, False)
 

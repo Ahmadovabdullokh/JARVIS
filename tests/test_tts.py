@@ -254,6 +254,81 @@ class TTSTests(unittest.TestCase):
 
         self.assertTrue(result)
 
+    def test_stream_waits_for_all_chunks_before_closing_stdin(self):
+        import sys
+        import time
+        import types
+
+        class FakeStdin:
+            def __init__(self):
+                self.written = []
+                self.closed = False
+
+            def write(self, data):
+                if self.closed:
+                    raise ValueError("stdin closed")
+                # Медленная запись: старый код успевал закрыть pipe
+                # и терял хвост фразы.
+                time.sleep(0.02)
+                self.written.append(data)
+
+            def flush(self):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        class FakeStdout:
+            closed = False
+
+            def close(self):
+                self.closed = True
+
+        class FakeProcess:
+            def __init__(self):
+                self.stdin = FakeStdin()
+                self.stdout = FakeStdout()
+                self.killed = False
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                self.killed = True
+                self.stdin.closed = True
+
+        class FakeCommunicate:
+            def __init__(self, **kwargs):
+                pass
+
+            async def stream(self):
+                for index in range(6):
+                    yield {
+                        "type": "audio",
+                        "data": bytes([65 + index]) * 16,
+                    }
+
+        fake = types.ModuleType("edge_tts")
+        fake.Communicate = FakeCommunicate
+        process = FakeProcess()
+        tts = TTS(offline_fallback=False)
+
+        def fake_play(proc, played):
+            while not proc.stdin.closed:
+                time.sleep(0.01)
+
+        with (
+            patch.dict(sys.modules, {"edge_tts": fake}),
+            patch.object(tts, "_spawn_ffmpeg", return_value=process),
+            patch.object(tts, "_play_pcm", new=fake_play),
+        ):
+            asyncio.run(tts._stream_sentence("Длинная фраза", tts.voice))
+
+        expected = [bytes([65 + index]) * 16 for index in range(6)]
+        self.assertEqual(process.stdin.written, expected)
+        self.assertFalse(process.killed)
+        self.assertTrue(process.stdin.closed)
+
 
 class SplitSentencesTests(unittest.TestCase):
 

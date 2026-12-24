@@ -63,11 +63,14 @@ class VoiceListener:
                 # groq — ~0.4 с импорта; грузим только при наличии ключа.
                 from groq import Groq
 
-                self.client = Groq(api_key=api_key)
+                self.client = self._make_groq_client(Groq, api_key)
             except Exception as error:
                 log.info(f"[STT] Groq недоступен: {error}")
         self.local_model = None
         self._prompt_supported = True
+        self.last_error = ""
+        self.last_error_code = ""
+        self.last_transcribe_error = ""
 
         # Один постоянный поток на микрофон: и индикатор, и запись
         # речи читают его. Раньше listen_once() открывал/закрывал
@@ -109,6 +112,20 @@ class VoiceListener:
         else:
             log.info("[STT] Используется только локальная модель.")
 
+    @staticmethod
+    def _make_groq_client(Groq, api_key):
+        """Клиент Groq с таймаутом и без автоматических ретраев SDK."""
+
+        try:
+            return Groq(
+                api_key=api_key,
+                timeout=20.0,
+                max_retries=0,
+            )
+        except TypeError:
+            # Старые версии SDK без timeout/max_retries в конструкторе.
+            return Groq(api_key=api_key)
+
     def reconfigure(self, api_key=None, model=None):
         """Обновляет ключ/модель Groq без перезапуска приложения."""
 
@@ -125,7 +142,7 @@ class VoiceListener:
                     try:
                         from groq import Groq
 
-                        self.client = Groq(api_key=value)
+                        self.client = self._make_groq_client(Groq, value)
                         log.info("[STT] Groq клиент обновлён.")
                     except Exception as error:
                         log.info(f"[STT] Groq недоступен: {error}")
@@ -219,7 +236,7 @@ class VoiceListener:
 
         self._record_threshold = current_threshold()
         start_time = time.monotonic()
-        log.info("[MIC] Слушаю...")
+        log.debug("[MIC] Слушаю...")
 
         try:
             while True:
@@ -366,7 +383,51 @@ class VoiceListener:
             if str(segment.text or "").strip()
         ).strip()
 
+    @staticmethod
+    def _error_status(error):
+        status = getattr(error, "status_code", None)
+        if status is None:
+            response = getattr(error, "response", None)
+            status = getattr(response, "status_code", None)
+        try:
+            return int(status) if status is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    def _classify_groq_error(self, error):
+        status = self._error_status(error)
+        text = str(error)
+        lowered = text.lower()
+        if status in (401, 403):
+            self.last_error_code = "auth"
+            self.last_error = (
+                f"STT: ключ Groq отклонён (HTTP {status}). "
+                "Проверьте GROQ_API_KEY."
+            )
+        elif status == 429:
+            self.last_error_code = "rate_limit"
+            self.last_error = (
+                "STT: лимит запросов Groq исчерпан. Повторите позже."
+            )
+        elif status in (400, 404, 422):
+            self.last_error_code = "bad_request"
+            self.last_error = f"STT: Groq отклонил запрос: {text[:200]}"
+        elif any(
+            marker in lowered
+            for marker in ("timeout", "timed out", "connection", "network")
+        ):
+            self.last_error_code = "network"
+            self.last_error = (
+                f"STT: нет соединения с Groq или таймаут: {text[:200]}"
+            )
+        else:
+            self.last_error_code = "error"
+            self.last_error = f"STT: ошибка Groq: {text[:200]}"
+
     def _transcribe(self, audio):
+        self.last_error = ""
+        self.last_error_code = ""
+        self.last_transcribe_error = ""
 
         if self.local_model is not None:
             try:
@@ -376,10 +437,22 @@ class VoiceListener:
                 return result
             except Exception as error:
                 log.info(f"[STT] Локальное распознавание не удалось: {error}")
+                self.last_error_code = "local"
+                self.last_error = (
+                    f"STT: локальная модель не распознала запись: "
+                    f"{error}"
+                )
                 if self.client is None:
+                    self.last_transcribe_error = self.last_error
                     return ""
 
         if self.client is None:
+            if not self.last_error:
+                self.last_error_code = "unavailable"
+                self.last_error = (
+                    "STT недоступен: нет GROQ_API_KEY или локальной модели."
+                )
+            self.last_transcribe_error = self.last_error
             return ""
 
         log.info("[GROQ] Распознаю...")
@@ -398,7 +471,12 @@ class VoiceListener:
                     use_prompt=True,
                 )
             except Exception as prompt_error:
-                if not self.prompt:
+                status = self._error_status(prompt_error)
+                prompt_related = (
+                    "prompt" in str(prompt_error).lower()
+                    or status in (400, 422)
+                )
+                if not self.prompt or not prompt_related:
                     raise
 
                 # Провайдер не поддерживает prompt для этой модели:
@@ -425,7 +503,8 @@ class VoiceListener:
             return result
 
         except Exception as e:
-
+            self._classify_groq_error(e)
+            self.last_transcribe_error = self.last_error
             log.info(
                 f"[GROQ ERROR] {e}"
             )
@@ -438,6 +517,7 @@ class VoiceListener:
 
     def listen_once(self):
 
+        self.last_transcribe_error = ""
         if not self.enabled or self.mic_disabled:
             return ""
 

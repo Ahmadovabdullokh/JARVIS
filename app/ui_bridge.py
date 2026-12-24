@@ -414,12 +414,32 @@ class UiBridge:
         )
         return data
 
+    def _event_batch(self, cursor, limit=None):
+        """Забирает очередную порцию событий после курсора.
+
+        Если счётчик seq сбросился (рестарт ассистента), курсор нового
+        поколения событий начинается заново — иначе клиент навсегда
+        завис бы на старом курсоре.
+        """
+
+        from app.main import ui_events_bounds
+
+        _oldest, newest = ui_events_bounds()
+        if newest and cursor > newest:
+            cursor = 0
+        events = (
+            drain_ui_events(cursor, limit)
+            if limit is not None
+            else drain_ui_events(cursor)
+        )
+        return events
+
     def poll(self, consumer="default"):
         with self._cursor_lock:
             cursor = self._event_cursors.get(consumer, 0)
         latest = cursor
         events = []
-        for seq, event_type, payload in drain_ui_events(cursor):
+        for seq, event_type, payload in self._event_batch(cursor):
             latest = max(latest, seq)
             if event_type == "command_catalog":
                 with self._lock:
@@ -1289,7 +1309,7 @@ class UiBridge:
             cursor = self._event_cursors.get("mini", 0)
         latest = cursor
         events = []
-        for seq, event_type, payload in drain_ui_events(cursor):
+        for seq, event_type, payload in self._event_batch(cursor):
             latest = max(latest, seq)
             events.append(
                 {

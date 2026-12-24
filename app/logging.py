@@ -28,7 +28,9 @@ _SECRET_PATTERNS = (
     (re.compile(r"(?i)(authorization:\s*bearer\s+)\S+"), r"\1***"),
     (re.compile(r"(?i)(jarvis_token=)[^;\s\"']+"), r"\1***"),
     (re.compile(r"\b(?:sk|gsk)[-_][A-Za-z0-9_-]{16,}\b"), "***"),
-    (re.compile(r"\b\d{8,12}:[A-Za-z0-9_-]{30,}\b"), "***"),
+    # Токен Telegram в URL /bot<id>:<secret>/... — перед цифрами стоит
+    # слово "bot", поэтому \b здесь не срабатывает.
+    (re.compile(r"(?<!\d)\d{8,12}:[A-Za-z0-9_-]{30,}\b"), "***"),
     (
         re.compile(
             r"https://(?:discord|discordapp)\.com/api/webhooks/\S+",
@@ -104,6 +106,10 @@ def configure_logging(level=logging.INFO):
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         root = logging.getLogger()
         root.setLevel(level)
+        # httpx/httpcore на INFO пишут каждый HTTP-запрос (Groq STT,
+        # Telegram, edge-tts) — в журнале это лишний шум.
+        for noisy in ("httpx", "httpcore", "urllib3", "websockets"):
+            logging.getLogger(noisy).setLevel(logging.WARNING)
 
         formatter = logging.Formatter(_FORMAT, _DATE_FORMAT)
 

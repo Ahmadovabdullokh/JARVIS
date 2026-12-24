@@ -11,13 +11,38 @@
     if ("serviceWorker" in navigator &&
         /^https?:$/.test(location.protocol)) {
       window.addEventListener("load", function () {
-        navigator.serviceWorker.register("sw.js").catch(function () {});
+        var hadController = Boolean(navigator.serviceWorker.controller);
+        var reloaded = false;
+        navigator.serviceWorker.addEventListener(
+          "controllerchange",
+          function () {
+            // Обновился service worker: перезагружаемся один раз, чтобы
+            // подтянуть новые версии ассетов из свежего кэша.
+            if (!hadController || reloaded) return;
+            reloaded = true;
+            window.location.reload();
+          }
+        );
+        navigator.serviceWorker.register("sw.js").then(function (reg) {
+          try {
+            reg.update();
+            window.setInterval(function () {
+              reg.update().catch(function () {});
+            }, 30 * 60 * 1000);
+            document.addEventListener("visibilitychange", function () {
+              if (!document.hidden) reg.update().catch(function () {});
+            });
+          } catch (error) {
+            /* update not supported */
+          }
+        }).catch(function () {});
       });
     }
   </script>
   <script>
     (function () {
       window.__jarvisErrors = [];
+      var reporting = false;
       function report(kind, message, source, line, column, stack) {
         var payload = {
           kind: kind,
@@ -28,42 +53,66 @@
           stack: String(stack || "")
         };
         window.__jarvisErrors.push(payload);
+        if (window.__jarvisErrors.length > 50) {
+          window.__jarvisErrors.shift();
+        }
         try {
-          if (window.JarvisApi) {
-            window.JarvisApi.rpc("client_error", payload);
+          if (window.JarvisApi && typeof window.JarvisApi.rpc === "function") {
+            var result = window.JarvisApi.rpc("client_error", payload);
+            if (result && typeof result.catch === "function") {
+              result.catch(function () {});
+            }
           }
         } catch (error) {
           /* bridge is not ready yet */
         }
         if (document.body) {
-          var box = document.createElement("pre");
-          box.id = "js-error";
-          box.style.cssText = "position:fixed;left:8px;right:8px;bottom:4px;z-index:9999;max-height:140px;overflow:auto;margin:0;padding:8px;background:#2a0f14;color:#ffb4b4;font:10px Consolas;white-space:pre-wrap";
-          box.textContent =
-            kind + ": " + message + " @ " + source + ":" + line;
-          document.body.appendChild(box);
+          var box = document.getElementById("js-error");
+          if (!box) {
+            box = document.createElement("pre");
+            box.id = "js-error";
+            box.style.cssText = "position:fixed;left:8px;right:8px;bottom:4px;z-index:9999;max-height:140px;overflow:auto;margin:0;padding:8px;background:#2a0f14;color:#ffb4b4;font:10px Consolas;white-space:pre-wrap";
+            document.body.appendChild(box);
+          }
+          var lines = window.__jarvisErrors.slice(-3).map(function (item) {
+            return item.kind + ": " + item.message + " @ " +
+              item.source + ":" + item.line;
+          });
+          box.textContent = lines.join("\n");
         }
       }
       window.addEventListener("error", function (event) {
-        report(
-          "error",
-          event.message,
-          event.filename,
-          event.lineno,
-          event.colno,
-          event.error && event.error.stack
-        );
+        if (reporting) return;
+        reporting = true;
+        try {
+          report(
+            "error",
+            event.message,
+            event.filename,
+            event.lineno,
+            event.colno,
+            event.error && event.error.stack
+          );
+        } finally {
+          window.setTimeout(function () { reporting = false; }, 2000);
+        }
       });
       window.addEventListener("unhandledrejection", function (event) {
-        var reason = event.reason;
-        report(
-          "rejection",
-          String(reason),
-          "",
-          0,
-          0,
-          reason && reason.stack
-        );
+        if (reporting) return;
+        reporting = true;
+        try {
+          var reason = event.reason;
+          report(
+            "rejection",
+            String(reason),
+            "",
+            0,
+            0,
+            reason && reason.stack
+          );
+        } finally {
+          window.setTimeout(function () { reporting = false; }, 2000);
+        }
       });
     })();
   </script>
@@ -866,21 +915,5 @@
   <script src="js/reactor.js?v=20261220b"></script>
   <script src="js/call.js?v=20261220b"></script>
   <script src="js/app.js?v=20261221a"></script>
-  <script>
-    setTimeout(function () {
-      try {
-        if (window.JarvisApi) {
-          window.JarvisApi.rpc("client_error", {
-            kind: "inline-probe",
-            message: "bridge=yes app=" + typeof window.JarvisApi
-          });
-        }
-      } catch (error) {
-        if (document.body) {
-          document.body.setAttribute("data-probe-error", String(error));
-        }
-      }
-    }, 1500);
-  </script>
 </body>
 </html>
