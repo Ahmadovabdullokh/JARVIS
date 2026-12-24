@@ -26,6 +26,7 @@ MODULES = [
     "automation",
     "scheduler_tools",
     "recorder_tools",
+    "chess",
     "ops",
 ]
 

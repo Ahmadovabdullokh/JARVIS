@@ -218,6 +218,16 @@ QUERY_TOOL_HINTS = [
         ],
     ),
     (
+        r"шахмат|chess|сыграй.*(?:парт|игр|шахмат)|играй.*(?:за меня|"
+        r"шахмат|парт)|партию|гроссмейстер|фигур[аы].*доск",
+        [
+            "chess_start", "chess_move", "chess_stop", "chess_status",
+            "analyze_screen", "screen_capture", "mouse_click",
+            "mouse_drag", "mouse_move", "keyboard_press",
+            "keyboard_hotkey", "automation_wait",
+        ],
+    ),
+    (
         r"файл|папк|диск|поищи файл|скопируй файл|переименуй|удали файл|"
         r"move|copy|rename|delete.*file",
         [
@@ -3127,9 +3137,9 @@ class PCAgent:
                     "name": "analyze_screen",
                     "description":
                         "Снять экран и проанализировать его через "
-                        "Groq Vision. Вызывай только по прямому "
-                        "запросу пользователя; перед действиями "
-                        "обязательно сначала посмотри экран.",
+                        "Groq Vision. Вызывай, когда нужно понять, что "
+                        "на экране, перед действиями мышью/клавиатурой "
+                        "и в играх (например, шахматах).",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -3413,6 +3423,16 @@ class PCAgent:
                 "окно",
                 "экран",
                 "скрин",
+                "шахмат",
+                "chess",
+                "сыграй",
+                "играй",
+                "мыш",
+                "клик",
+                "клавиатур",
+                "нажми",
+                "партия",
+                "партию",
             )
         ):
             extra_names.extend(
@@ -3421,8 +3441,34 @@ class PCAgent:
                     "window_activate",
                     "automation_copilot_fix",
                     "screen_ocr",
+                    "analyze_screen",
+                    "screen_capture",
+                    "mouse_click",
+                    "mouse_drag",
+                    "keyboard_press",
+                    "keyboard_hotkey",
                 ]
             )
+            if any(
+                word in text
+                for word in (
+                    "шахмат",
+                    "chess",
+                    "сыграй",
+                    "играй",
+                    "партия",
+                    "партию",
+                    "гроссмейстер",
+                )
+            ):
+                extra_names.extend(
+                    [
+                        "chess_start",
+                        "chess_move",
+                        "chess_stop",
+                        "chess_status",
+                    ]
+                )
         if any(
             word in text
             for word in ("сайт", "браузер", "url", "http", "web")

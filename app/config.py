@@ -182,6 +182,12 @@ DEFAULT_CONFIG = {
             "store_results": False,
         },
     },
+    "chess": {
+        "engine_path": "",
+        "move_time": 1.0,
+        "skill_level": 20,
+        "opponent_timeout": 180,
+    },
 }
 
 
@@ -739,6 +745,38 @@ def get_llm_config(config: dict) -> dict:
             llm.get("session_history", config.get("llm_history_size", 20))
         ),
         "request_timeout": int(llm.get("request_timeout", 180)),
+    }
+
+
+def get_chess_config(config: dict) -> dict:
+    """Настройки шахматного агента (движок Stockfish, время на ход)."""
+
+    config = _as_dict(config)
+    chess = _as_dict(config.get("chess"))
+    raw_skill = chess.get("skill_level")
+    try:
+        skill = (
+            max(0, min(20, int(raw_skill)))
+            if raw_skill not in (None, "")
+            else None
+        )
+    except (TypeError, ValueError):
+        skill = None
+    try:
+        move_time = max(0.1, float(chess.get("move_time", 1.0)))
+    except (TypeError, ValueError):
+        move_time = 1.0
+    try:
+        opponent_timeout = max(
+            10.0, float(chess.get("opponent_timeout", 180.0))
+        )
+    except (TypeError, ValueError):
+        opponent_timeout = 180.0
+    return {
+        "engine_path": str(chess.get("engine_path") or "").strip(),
+        "move_time": move_time,
+        "skill_level": skill,
+        "opponent_timeout": opponent_timeout,
     }
 
 

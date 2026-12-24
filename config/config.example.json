@@ -127,6 +127,12 @@
         "allow_outside_project": false,
         "allow_git_write": false
     },
+    "chess": {
+        "engine_path": "",
+        "move_time": 1.0,
+        "skill_level": 20,
+        "opponent_timeout": 180
+    },
     "remote": {
         "token": "",
         "read_only": true,

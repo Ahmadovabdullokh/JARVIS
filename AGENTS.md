@@ -402,6 +402,32 @@ WinForms, из-за чего импорт модуля падал. Патч об
   `pynput.keyboard.GlobalHotKeys` для букв в не-латинской раскладке не
   подходит — он сравнивает символы (`s` ≠ `ы`).
 
+## Шахматный агент и управление экраном
+
+- `app/chess_bot.py` — экранный шахматный агент: `ChessSession.prepare()`
+  находит окно (`find_chess_window`: заголовок с «шахмат»/«chess»/«lichess»/
+  «chess.com»), снимает окно через `screen_capture.capture_window` (PrintWindow),
+  находит доску по зелёно-светлой маске (`find_board_bbox`), распознаёт фигуры
+  шаблонами (`recognize_board`, 24×24 маски силуэтов + яркость для цвета;
+  шаблоны в `data/chess/templates.npz`, калибровка с Groq Vision при первом
+  запуске), выбирает ход Stockfish (`find_engine_path`: data/engines,
+  tools, PATH, `chess.engine_path`; fallback — LLM) и кликает мышью.
+  Координаты клика = `GetWindowRect(hwnd)` (physical, процесс DPI-aware
+  через pyautogui) + bbox доски в снимке окна; при `bottom=black` доска
+  повёрнута на 180°. Перед кликом окно выводится на передний план
+  Alt-трюком (`_force_foreground`). `make_our_move` проверяет позицию после
+  клика и учитывает мгновенный ответ бота (`_last_opponent_san`).
+- Инструменты в `app/tools/chess.py` (категория `screen`): `chess_start`
+  (фоновая партия, danger confirm), `chess_move` (один ход), `chess_stop`,
+  `chess_status`; подсказки в `pc_agent.QUERY_TOOL_HINTS` и
+  `get_code_llm_tools`. Конфиг — секция `chess` (`get_chess_config` в
+  `app/config.py`). События — `publish_ui_event("assistant", ...)`,
+  важные — через `agent._announce` (голос).
+- Stockfish в `data/engines/...` не коммитится (data/ в .gitignore),
+  ставится `scripts/install_stockfish.ps1`; зависимость `chess` — в
+  requirements.txt. Тесты: `tests/test_chess_bot.py` (синтетическая доска,
+  распознавание, клики через фейковый pyautogui).
+
 ## Кодовый агент
 
 - Кодовая задача хранится в `app/code_state.py` и `data/code_state.json`:
