@@ -117,6 +117,12 @@ JARVIS умеет играть в шахматы **за вас, смотря н�
 `mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll`, `keyboard_press`,
 `keyboard_hotkey`, `keyboard_type`, `text_type`, `automation_wait`.
 
+Явные фразы про шахматы («сыграй за меня в шахматы», «сделай ход»,
+«стоп шахматы», «статус шахмат» и т.п.) обрабатываются напрямую в
+`main.process_command` до LLM (`chess_bot.detect_command` / `handle_command`),
+поэтому агент гарантированно запускается и делает ходы, а не просто
+отвечает текстом. LLM-инструменты остаются для свободных формулировок.
+
 Как это работает:
 
 - **Окно и доска.** Снимок окна берётся через `PrintWindow`
@@ -542,7 +548,7 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 ## Разработка
 
 ```powershell
-# Тесты (704 passed, 76 subtests)
+# Тесты (720 passed, 76 subtests)
 .\.venv\Scripts\python.exe -m pytest tests -q
 
 # Покрытие
@@ -614,7 +620,7 @@ android/          # нативное Android-приложение (2.8)
 config/           # config.example.json
 docs/             # планы, релиз-ноты, ассеты
 scripts/          # install / start / build / doctor
-tests/            # pytest, 704 теста
+tests/            # pytest, 720 тестов
 plugins/          # пользовательские плагины
 launcher_web.py   # HUD + backend
 launcher.py       # Tkinter fallback

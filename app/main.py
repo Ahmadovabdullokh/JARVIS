@@ -1251,6 +1251,29 @@ def process_command(
             return True
 
     # --------------------------------------------------------
+    # 0b. Прямые команды шахматного агента
+    # Обрабатываются до LLM, чтобы модель не «рассказывала» о
+    # запуске агента вместо реального вызова инструмента.
+    # --------------------------------------------------------
+
+    chess_action = None
+    try:
+        from app import chess_bot
+
+        chess_action = chess_bot.detect_command(text)
+    except Exception as error:
+        log.info(f"[CHESS] detect_command: {type(error).__name__}: {error}")
+    if chess_action:
+        try:
+            chess_reply = chess_bot.handle_command(chess_action)
+        except Exception as error:
+            chess_reply = f"Шахматы: ошибка — {error}"
+        log.info(f"[CHESS] {chess_action}: {chess_reply[:200]}")
+        finish_trace(chess_reply, "chess")
+        respond(chess_reply)
+        return True
+
+    # --------------------------------------------------------
     # 1. Простые локальные команды (не в режимах chat/code)
     # --------------------------------------------------------
 

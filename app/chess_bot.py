@@ -1553,6 +1553,119 @@ def session_status():
     return session.public_status()
 
 
+def format_status(status=None):
+    status = session_status() if status is None else status
+    if status.get("status") == "idle":
+        return "Шахматный агент сейчас не играет."
+    parts = [
+        f"Статус: {status.get('status')}",
+        f"Активен: {'да' if status.get('running') else 'нет'}",
+        f"Окно: {status.get('window') or '—'}",
+        f"Играю за: {status.get('user_color')}",
+        f"Ходов сделано: {status.get('moves_played', 0)}",
+    ]
+    moves = status.get("moves") or []
+    if moves:
+        tail = []
+        for side, san, _uci in moves[-8:]:
+            who = "мы" if side == "us" else "соперник"
+            tail.append(f"{who}: {san}")
+        parts.append("Последние ходы: " + ", ".join(tail))
+    if status.get("game_over"):
+        parts.append("Партия завершена.")
+    if status.get("last_error"):
+        parts.append(f"Ошибка: {status['last_error']}")
+    return "\n".join(parts)
+
+
+def _normalize_command(text):
+    raw = str(text or "").strip().lower().replace("ё", "е")
+    raw = re.sub(r"[!?.,;:…]+", " ", raw)
+    return re.sub(r"\s+", " ", raw).strip()
+
+
+def detect_command(text):
+    """Определяет прямую голосовую/текстовую команду по шахматам.
+
+    Возвращает ``"start"``, ``"move"``, ``"stop"``, ``"status"`` или None.
+    Нужна, чтобы команды не зависели от того, решит ли LLM вызвать
+    инструмент (модель может просто ответить текстом).
+    """
+
+    raw = _normalize_command(text)
+    if not raw:
+        return None
+    has_chess = bool(re.search(r"\b(шахмат\w*|chess)\b", raw))
+    has_session = _SESSION is not None
+    stop_verbs = (
+        r"стоп|останови\w*|остановить|прекрати\w*|хватит|выключи\w*|"
+        r"не играй|stop"
+    )
+    if re.search(rf"\b({stop_verbs})\b", raw) and (
+        has_chess or has_session
+    ):
+        return "stop"
+    if re.search(
+        r"\b(статус\w*|состояние|как там|что с|как дела|как игра)\b",
+        raw,
+    ) and has_chess:
+        return "status"
+    if has_chess and re.search(
+        r"\b(статус\w*|как там|что с)\b", raw
+    ):
+        return "status"
+    move_phrase = (
+        r"\b(сделай|сделать|сходи|сходить|твой ход|ходи)\b.*\bход\b"
+        r"|\bсделай ход\b|\bсходи\b|\bтвой ход\b"
+    )
+    if re.search(move_phrase, raw) and (has_chess or has_session):
+        return "move"
+    start_verbs = (
+        r"сыграй\w*|сыграем|играй\w*|играем|играть|начни\w*|начинай\w*|"
+        r"запусти\w*|запускай\w*|play|start"
+    )
+    if re.search(rf"\b({start_verbs})\b", raw) and (
+        has_chess or re.search(r"\bза меня\b", raw)
+    ):
+        return "start"
+    if has_session and re.search(
+        r"\b(запусти\w*|продолжай\w*|продолжи\w*|давай дальше|"
+        r"играй дальше|restart|continue)\b",
+        raw,
+    ):
+        return "start"
+    return None
+
+
+def handle_command(action):
+    """Выполняет прямую команду из detect_command и возвращает ответ."""
+
+    action = str(action or "").strip().lower()
+    if action == "status":
+        return format_status()
+    if action == "stop":
+        return stop_session()["message"]
+    if action == "start":
+        if _SESSION is not None and _SESSION.is_running():
+            return (
+                "Шахматный агент уже играет. Скажите «стоп шахматы», "
+                "чтобы остановить, или «статус шахмат»."
+            )
+        result = start_session()
+        return (
+            result["message"]
+            + " Скажите «стоп шахматы», чтобы остановить партию."
+        )
+    if action == "move":
+        if _SESSION is not None and _SESSION.is_running():
+            return (
+                "Шахматный агент уже играет в фоне — ходы делает сам. "
+                "Скажите «стоп шахматы», чтобы остановить."
+            )
+        return move_once(wait_seconds=15.0)
+    raise ValueError(f"Неизвестная шахматная команда: {action}")
+
+
 def move_once(
     window_title="",
     play_as="auto",

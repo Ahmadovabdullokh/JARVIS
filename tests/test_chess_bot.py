@@ -1,6 +1,7 @@
 """Тесты шахматного агента: распознавание доски, ходы, инструменты."""
 
 import json
+import time
 from types import SimpleNamespace
 
 import chess
@@ -397,6 +398,79 @@ class TestChessSession:
         assert session.board.turn == chess.BLACK
         assert session.board.board_fen() == expected_placement
 
+    def test_make_our_move_detects_fast_opponent_reply(self, monkeypatch):
+        session = _session_for_tests()
+        move = chess.Move.from_uci("e2e4")
+        session._ensure_engine = lambda: _FakeEngine(move)
+        monkeypatch.setattr(
+            chess_bot, "_force_foreground", lambda hwnd: True
+        )
+        monkeypatch.setattr(
+            session, "_update_geometry_from_capture", lambda: None
+        )
+        after_ours = session.board.copy()
+        after_ours.push(move)
+        after_reply = after_ours.copy()
+        after_reply.push_san("e5")
+        reply_placement = after_reply.board_fen()
+
+        def fake_recognize():
+            if session._pyautogui.clicks >= 2:
+                return reply_placement, [], 1.0, None
+            return session.board.board_fen(), [], 1.0, None
+
+        monkeypatch.setattr(session, "_recognize_now", fake_recognize)
+        san, uci = session.make_our_move()
+        assert san == "e4"
+        assert uci == "e2e4"
+        assert session._last_opponent_san == "e5"
+        assert session.board.board_fen() == reply_placement
+        assert session.board.turn == chess.WHITE
+
+    def test_background_loop_plays_multiple_moves(self, monkeypatch):
+        session = chess_bot.ChessSession(move_time=0.2)
+        session.board = chess.Board()
+        session.bottom = "white"
+        session.user_color = "white"
+        session.max_moves = 2
+        session.opponent_timeout = 5.0
+        session.window_title = "Chess Test"
+        our_moves = ["e4", "Nf3"]
+        their_moves = ["e5", "Nc6"]
+        played = []
+        monkeypatch.setattr(chess_bot, "_notify", lambda *a, **k: None)
+
+        def fake_make_our_move():
+            san = our_moves[len(played)]
+            played.append(san)
+            move = session.board.parse_san(san)
+            session.board.push(move)
+            session._last_opponent_san = ""
+            return san, move.uci()
+
+        def fake_wait_opponent(timeout=None):
+            if not their_moves:
+                return None
+            san = their_moves.pop(0)
+            session.board.push_san(san)
+            return san
+
+        monkeypatch.setattr(session, "make_our_move", fake_make_our_move)
+        monkeypatch.setattr(
+            session, "wait_for_opponent", fake_wait_opponent
+        )
+        session.start()
+        deadline = time.monotonic() + 5.0
+        while session.is_running() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        session._thread.join(timeout=1.0)
+        assert session.status == "stopped"
+        assert session.moves_played == 2
+        assert played == ["e4", "Nf3"]
+        assert [m[1] for m in session.moves] == [
+            "e4", "e5", "Nf3", "Nc6"
+        ]
+
     def test_wait_for_opponent_updates_board(self, monkeypatch):
         session = _session_for_tests()
         session.board.push_san("e4")
@@ -501,6 +575,35 @@ class TestChessConfigAndTools:
         assert {"chess_start", "chess_move", "chess_stop", "chess_status"} <= names
         assert "не играет" in registry.execute("chess_status", {})
         assert "не играет" in registry.execute("chess_stop", {})
+
+    @pytest.mark.parametrize(
+        "text,expected",
+        [
+            ("Сыграй за меня в шахматы", "start"),
+            ("Играй за меня в шахматы", "start"),
+            ("сыграй в шахматы", "start"),
+            ("давай сыграем партию в шахматы", "start"),
+            ("сыграй за меня", "start"),
+            ("Стоп шахматы", "stop"),
+            ("Останови шахматного агента", "stop"),
+            ("Статус шахмат", "status"),
+            ("Как там партия в шахматы?", "status"),
+            ("Сделай ход в шахматах", "move"),
+            ("шахматы сделай ход", "move"),
+            ("Расскажи анекдот", None),
+            ("Открой браузер", None),
+        ],
+    )
+    def test_direct_chess_commands(self, monkeypatch, text, expected):
+        monkeypatch.setattr(chess_bot, "_SESSION", None)
+        assert chess_bot.detect_command(text) == expected
+
+    def test_direct_commands_with_active_session(self, monkeypatch):
+        monkeypatch.setattr(chess_bot, "_SESSION", object())
+        assert chess_bot.detect_command("сделай ход") == "move"
+        assert chess_bot.detect_command("стоп") == "stop"
+        assert chess_bot.detect_command("запусти занова") == "start"
+        assert chess_bot.detect_command("продолжай") == "start"
 
     def test_agent_hints_include_chess(self):
         hints = hinted_tools_for_query("сыграй в шахматы за меня")

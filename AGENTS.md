@@ -423,6 +423,12 @@ WinForms, из-за чего импорт модуля падал. Патч об
   `get_code_llm_tools`. Конфиг — секция `chess` (`get_chess_config` в
   `app/config.py`). События — `publish_ui_event("assistant", ...)`,
   важные — через `agent._announce` (голос).
+- Прямые фразы («сыграй за меня в шахматы», «сделай ход», «стоп шахматы»,
+  «статус шахмат», «играй за меня») ловятся в `main.process_command` ДО LLM
+  через `chess_bot.detect_command` / `handle_command`. Причина: LLM может
+  ответить текстом «я запустила агента», не вызвав инструмент (особенно при
+  «загрязнённой» истории сессии). Регулярки — в `detect_command`; тесты —
+  `TestChessConfigAndTools`.
 - Stockfish в `data/engines/...` не коммитится (data/ в .gitignore),
   ставится `scripts/install_stockfish.ps1`; зависимость `chess` — в
   requirements.txt. Тесты: `tests/test_chess_bot.py` (синтетическая доска,

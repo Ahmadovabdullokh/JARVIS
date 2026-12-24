@@ -133,23 +133,4 @@ def register(registry):
     def chess_status():
         from app import chess_bot
 
-        status = chess_bot.session_status()
-        if status.get("status") == "idle":
-            return "Шахматный агент сейчас не играет."
-        parts = [
-            f"Статус: {status.get('status')}",
-            f"Активен: {'да' if status.get('running') else 'нет'}",
-            f"Окно: {status.get('window') or '—'}",
-            f"Играю за: {status.get('user_color')}",
-            f"Ходов сделано: {status.get('moves_played', 0)}",
-        ]
-        moves = status.get("moves") or []
-        if moves:
-            tail = []
-            for side, san, _uci in moves[-8:]:
-                who = "мы" if side == "us" else "соперник"
-                tail.append(f"{who}: {san}")
-            parts.append("Последние ходы: " + ", ".join(tail))
-        if status.get("last_error"):
-            parts.append(f"Ошибка: {status['last_error']}")
-        return "\n".join(parts)
+        return chess_bot.format_status()
