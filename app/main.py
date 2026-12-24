@@ -15,6 +15,7 @@ from app.config import (
     code_backend_uses_copilot,
     get_code_backend,
     get_code_config,
+    get_code_llm_config,
     get_groq_config,
     get_llm_config,
     get_persona_config,
@@ -1171,6 +1172,7 @@ def process_command(
     source: str = "chat",
     mode: str = "tasks",
     on_reply=None,
+    code_llm: LLMClient | None = None,
 ) -> bool:
     """
     Обрабатывает команду.
@@ -1181,6 +1183,9 @@ def process_command(
     """
 
     mode = get_chat_mode(mode)
+    if mode == "code" and code_llm is not None:
+        # В режиме кода может использоваться отдельная модель (code.model).
+        llm = code_llm
     text = text.strip()
 
     if not text:
@@ -1434,8 +1439,8 @@ def process_command(
                 )
         elif mode == "code" and not project_error:
             log.info(
-                "[CODE MODE] Работает DeepSeek-агент "
-                f"({llm.model})."
+                "[CODE MODE] Работает LLM-агент "
+                f"({getattr(llm, 'provider', 'deepseek')}/{llm.model})."
             )
 
         categories = None
@@ -1661,6 +1666,50 @@ def run_assistant(
     except Exception:
         set_call_microphone_muted(False)
 
+    # Отдельный клиент для режима кода, если в config задана code.model,
+    # отличная от llm.model. None — режим кода использует основной llm.
+    code_llm = None
+
+    def _sync_code_llm(new_config=None):
+        nonlocal code_llm
+        source_config = (
+            new_config
+            if isinstance(new_config, dict)
+            else (config_module.read_config_file() or {})
+        )
+        base_cfg = get_llm_config(source_config)
+        code_cfg = get_code_llm_config(source_config)
+        if code_cfg["model"] == base_cfg["model"]:
+            code_llm = None
+            return None
+        if code_llm is None:
+            code_llm = llm.clone_for_model(code_cfg["model"])
+        code_llm.reconfigure(
+            api_key=code_cfg["api_key"],
+            provider=code_cfg["provider"],
+            model=code_cfg["model"],
+            base_url=code_cfg["base_url"],
+            fallback_base_url=code_cfg["fallback_base_url"],
+            fallback_model=code_cfg["fallback_model"],
+            fallback_api_key=code_cfg["fallback_api_key"],
+            enabled=code_cfg["enabled"],
+            request_timeout=code_cfg["request_timeout"],
+        )
+        return code_llm
+
+    try:
+        _sync_code_llm()
+    except Exception as error:
+        log.info(
+            "[JARVIS] Не удалось настроить отдельную модель режима кода: "
+            f"{type(error).__name__}: {error}"
+        )
+        code_llm = None
+    if code_llm is not None:
+        log.info(
+            f"[JARVIS] LLM (code): {code_llm.provider} / {code_llm.model}"
+        )
+
     def apply_character(new_config):
         persona_config.update(persona.normalize_config(new_config))
         character_tts = get_tts_config(new_config)
@@ -1694,6 +1743,7 @@ def run_assistant(
                     enabled=llm_config["enabled"],
                     request_timeout=llm_config["request_timeout"],
                 )
+            _sync_code_llm(new_config)
             if hasattr(pc_agent, "api_key"):
                 pc_agent.api_key = groq_config["api_key"]
                 pc_agent.vision_model = groq_config["vision_model"]
@@ -1954,6 +2004,7 @@ def run_assistant(
                     source=source,
                     mode=mode,
                     on_reply=tracked_on_reply,
+                    code_llm=code_llm,
                 )
                 if not should_continue:
                     stop_listening.set()

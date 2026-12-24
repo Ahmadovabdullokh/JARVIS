@@ -385,6 +385,11 @@ WinForms, из-за чего импорт модуля падал. Патч об
   `open-code`, `opencode_go`. Для запросов к `opencode.ai` клиент шлёт
   `User-Agent` JARVIS и `x-opencode-session`; базовый URL можно указывать
   без `/chat/completions` — он дополнится автоматически.
+- Режим кода: `code.model` в `config.json` задаёт отдельную модель
+  (тот же провайдер/ключ/эндпоинт/fallback). `get_code_llm_config` в
+  `app/config.py`, `LLMClient.clone_for_model`; в `run_assistant`
+  создаётся `code_llm`, `process_command(..., code_llm=...)` использует
+  его только при `mode == "code"`. Пусто — режим кода работает на `llm.model`.
 - Секреты: keyring-сервис `jarvis` — fallback после env/config
   (`_keyring_secret` в `app/config.py`).
 

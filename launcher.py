@@ -530,7 +530,8 @@ class JarvisWindow:
             "project": str(code.get("project") or BASE_DIR),
             "provider": str(llm.get("provider") or "deepseek"),
             "model": str(
-                llm.get("model")
+                code.get("model")
+                or llm.get("model")
                 or config.get("deepseek_model")
                 or "deepseek-chat"
             ),

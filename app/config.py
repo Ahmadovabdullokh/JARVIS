@@ -122,6 +122,7 @@ DEFAULT_CONFIG = {
     "code": {
         "enabled": True,
         "backend": "deepseek",
+        "model": "",
         "project": "",
         "max_iterations": 80,
         "max_tokens": 8000,
@@ -739,6 +740,22 @@ def get_llm_config(config: dict) -> dict:
         ),
         "request_timeout": int(llm.get("request_timeout", 180)),
     }
+
+
+def get_code_llm_config(config: dict) -> dict:
+    """Настройки LLM для режима кода.
+
+    Отличается от ``get_llm_config`` только моделью: если задана
+    ``code.model``, режим кода работает через отдельный LLMClient с этой
+    моделью (тот же провайдер, ключ, эндпоинт и резервная модель).
+    """
+
+    llm_config = get_llm_config(config)
+    code = _as_dict(_as_dict(config).get("code"))
+    model = str(code.get("model") or "").strip()
+    if model:
+        llm_config["model"] = model
+    return llm_config
 
 
 def get_tts_config(config: dict) -> dict:

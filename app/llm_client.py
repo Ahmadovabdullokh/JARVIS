@@ -338,6 +338,40 @@ class LLMClient:
         }
         return self
 
+    def clone_for_model(self, model):
+        """Копия клиента с той же конфигурацией, но другой моделью.
+
+        Используется для отдельной модели режима кода (`code.model`):
+        свой circuit breaker, история и счётчики, но общие ключ,
+        эндпоинт, резервная модель и сессия.
+        """
+
+        clone = LLMClient(
+            use_llm=self.use_llm,
+            api_key=self.api_key,
+            model=str(model or "").strip() or self.model,
+            max_history=self.max_history,
+            max_tokens=self.max_tokens,
+            tool_result_limit=self.tool_result_limit,
+            on_event=self.on_event,
+            cancel_event=self.cancel_event,
+            max_retries=self.max_retries,
+            retry_backoff=self.retry_backoff,
+            session_store=self.session_store,
+            session_id=self.session_id,
+            provider=self.provider,
+            base_url=self.api_url,
+            fallback_base_url=self.fallback_api_url,
+            fallback_model=self.fallback_model,
+            fallback_api_key=self.fallback_api_key,
+            parallel_tool_calls=self.parallel_tool_calls,
+            tracer=self.tracer,
+            untrusted_tool_names=self.untrusted_tool_names,
+            request_timeout=self.request_timeout,
+        )
+        clone.allow_without_key = self.allow_without_key
+        return clone
+
     def _emit(self, event, **payload):
         if self.on_event is None:
             return

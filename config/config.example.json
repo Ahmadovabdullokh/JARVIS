@@ -111,6 +111,7 @@
     "code": {
         "enabled": true,
         "backend": "deepseek",
+        "model": "",
         "project": "",
         "max_iterations": 80,
         "max_tokens": 8000,
