@@ -410,13 +410,35 @@ WinForms, из-за чего импорт модуля падал. Патч об
   находит доску по зелёно-светлой маске (`find_board_bbox`), распознаёт фигуры
   шаблонами (`recognize_board`, 24×24 маски силуэтов + яркость для цвета;
   шаблоны в `data/chess/templates.npz`, калибровка с Groq Vision при первом
-  запуске), выбирает ход Stockfish (`find_engine_path`: data/engines,
+  запуске и перекалибровка при смене темы/сайта), выбирает ход Stockfish
+  (`find_engine_path`: data/engines,
   tools, PATH, `chess.engine_path`; fallback — LLM) и кликает мышью.
-  Координаты клика = `GetWindowRect(hwnd)` (physical, процесс DPI-aware
-  через pyautogui) + bbox доски в снимке окна; при `bottom=black` доска
-  повёрнута на 180°. Перед кликом окно выводится на передний план
-  Alt-трюком (`_force_foreground`). `make_our_move` проверяет позицию после
-  клика и учитывает мгновенный ответ бота (`_last_opponent_san`).
+  Stockfish запускается с `CREATE_NO_WINDOW` + `STARTF_USESHOWWINDOW`
+  (`_engine_popen_kwargs`) — отдельное консольное окно не открывается.
+  Координаты клика = `screen_capture.window_rect(hwnd)` (DWM extended
+  frame bounds, те же координаты, что у PrintWindow/ImageGrab; процесс
+  DPI-aware через pyautogui) + bbox доски в снимке окна; при
+  `bottom=black` доска повёрнута на 180°. Перед кликом окно игры
+  временно поднимается выше всегда-сверху HUD (`_temporarily_on_top`),
+  затем выводится на передний план (`_force_foreground`: AttachThreadInput
+  + Alt-трюк). Если foreground не удался — ход прерывается без кликов.
+  `make_our_move` сверяет доску с экраном (`_sync_before_move`), делает
+  кликом или перетаскиванием, запоминая успешный способ; для превращения
+  выбирает ферзя (Q / клик по клетке), проверяет позицию после клика и
+  учитывает мгновенный ответ бота (`_last_opponent_san`).
+  Шаблоны — `data/chess/templates.npz` v2: несколько профилей по
+  цветовой сигнатуре доски (Chess.com/ChessRank не затирают друг друга),
+  у каждого свой порог «белая/чёрная» (`TemplateSet.white_threshold`),
+  старый v1 читается. Маска фигуры адаптивная (`_foreground_mask`:
+  низкий порог на однотонных досках, выше на текстурированных), иначе
+  светлые фигуры на светлых клетках пропадали. `prepare()` сначала ищет
+  подходящий локальный профиль и доверяет ему при высоком score, Vision
+  нужен для калибровки/спорных случаев; `_placement_from_vision_state`
+  исправляет дубли VLM по локальным пустым клеткам и нормализует строки,
+  если VLM вернул FEN со стороны белых при `bottom=black`. Внутри партии
+  `bottom` фиксируется, Vision fallback ограничен `VISION_MIN_INTERVAL`,
+  `wait_for_opponent` раз в 15 с пишет диагностику и делает финальную
+  проверку после таймаута.
 - Инструменты в `app/tools/chess.py` (категория `screen`): `chess_start`
   (фоновая партия, danger confirm), `chess_move` (один ход), `chess_stop`,
   `chess_status`; подсказки в `pc_agent.QUERY_TOOL_HINTS` и
@@ -429,6 +451,11 @@ WinForms, из-за чего импорт модуля падал. Патч об
   ответить текстом «я запустила агента», не вызвав инструмент (особенно при
   «загрязнённой» истории сессии). Регулярки — в `detect_command`; тесты —
   `TestChessConfigAndTools`.
+- `launcher_web.JarvisBridgeApi._on_main_closing`: если chess session активна,
+  закрытие X скрывает HUD через Win32 и возвращает `False` из события
+  PyWebView `closing` (отменяет уничтожение окна); JARVIS продолжает жить
+  в трее. Команда «Выход» в трее намеренно вызывает `chess_bot.stop_session()`
+  перед завершением. Не связывать background game lifetime с закрытием HUD.
 - Stockfish в `data/engines/...` не коммитится (data/ в .gitignore),
   ставится `scripts/install_stockfish.ps1`; зависимость `chess` — в
   requirements.txt. Тесты: `tests/test_chess_bot.py` (синтетическая доска,

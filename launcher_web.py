@@ -196,6 +196,10 @@ class JarvisBridgeApi:
             pass
         if self._is_main:
             try:
+                window.events.closing += self._on_main_closing
+            except Exception:
+                pass
+            try:
                 window.events.closed += self._on_main_closed
             except Exception:
                 pass
@@ -433,6 +437,47 @@ class JarvisBridgeApi:
         log.info("[WEB LAUNCHER] Главное окно закрыто; завершаю JARVIS.")
         self.quit_app()
 
+    def _on_main_closing(self, window=None):
+        """Не закрывает процесс, пока экранный шахматный агент играет.
+
+        PyWebView вызывает ``closing`` до уничтожения окна; возврат False
+        отменяет закрытие. Главное окно прячется, а JARVIS остаётся в трее,
+        чтобы фоновая шахматная сессия не погибла вместе с GUI-процессом.
+        """
+
+        if self._quitting:
+            return True
+        try:
+            from app import chess_bot
+
+            chess = chess_bot.session_status()
+        except Exception:
+            return True
+        if not chess.get("running"):
+            return True
+
+        log.info(
+            "[WEB LAUNCHER] Шахматный агент ещё играет; "
+            "скрываю главное окно, JARVIS остаётся в трее."
+        )
+        try:
+            # Прячем напрямую через Win32: Window.hide() из события
+            # closing может заблокироваться, ожидая этот же GUI-поток.
+            self.hide_window()
+        except Exception as error:
+            log.info(f"[WEB LAUNCHER] Не удалось скрыть HUD: {error}")
+        try:
+            from app.main import announce
+
+            announce(
+                "Шахматный агент продолжает партию в фоне. "
+                "JARVIS скрыт в трее; скажите «стоп шахматы», "
+                "чтобы остановить игру."
+            )
+        except Exception:
+            pass
+        return False
+
     def _arm_force_exit(self, timeout=10.0):
         if self._quit_timer is not None:
             return
@@ -461,6 +506,17 @@ class JarvisBridgeApi:
     def quit_app(self):
         if self._quitting:
             return {"closing": True}
+        try:
+            from app import chess_bot
+
+            if chess_bot.session_status().get("running"):
+                log.info(
+                    "[WEB LAUNCHER] Останавливаю шахматную партию "
+                    "перед выходом."
+                )
+                chess_bot.stop_session()
+        except Exception:
+            pass
         self._quitting = True
         log.info("[WEB LAUNCHER] Завершение JARVIS.")
         # Страховка: если pywebview зависнет на destroy(), процесс

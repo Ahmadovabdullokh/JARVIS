@@ -17,10 +17,12 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import re
 import shutil
+import subprocess
 import threading
 import time
 from dataclasses import dataclass
@@ -33,12 +35,46 @@ log = get_logger(__name__)
 
 START_PLACEMENT = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
 TEMPLATE_TYPES = ("P", "N", "B", "R", "Q", "K")
-TEMPLATE_VERSION = 1
+TEMPLATE_VERSION = 2
 FEATURE_SIZE = 24
 EMPTY_RATIO = 0.055
+WHITE_PIECE_BRIGHTNESS = 90.0
+VISION_MIN_INTERVAL = 5.0
+VISION_TIMEOUT = 45.0
+LOCAL_TRUST_SCORE = 0.68
+MAX_TEMPLATE_PROFILES = 6
+SIGNATURE_ROUND = 8
 TEMPLATES_FILE = DATA_DIR / "chess" / "templates.npz"
 
 _COLOR_RU = {"white": "белых", "black": "чёрных"}
+
+
+class TemplateSet(dict):
+    """Шаблоны фигур + настройки стиля конкретной доски.
+
+    Набор — обычный dict ``фигура -> маска 24x24``, но дополнительно
+    помнит порог «белая/чёрная фигура» и цветовую сигнатуру доски,
+    чтобы в файле можно было держать несколько наборов для разных
+    сайтов/тем без взаимного затирания.
+    """
+
+    def __init__(
+        self,
+        *args,
+        white_threshold=None,
+        signature=(),
+        **kwargs,
+    ):
+        super().__init__(*args, **kwargs)
+        try:
+            self.white_threshold = float(
+                white_threshold
+                if white_threshold is not None
+                else WHITE_PIECE_BRIGHTNESS
+            )
+        except (TypeError, ValueError):
+            self.white_threshold = WHITE_PIECE_BRIGHTNESS
+        self.signature = tuple(int(value) for value in (signature or ()))
 
 
 # ============================================================
@@ -207,6 +243,7 @@ def find_board_bbox(rgb):
     green = (g > r + 15) & (g > b + 25) & (g > 90) & (r < 180)
     cream = (
         (r > 190) & (g > 190) & (b > 160) & (np.abs(r - g) < 40)
+        & (b < r - 8)
     )
     mask = (green | cream).astype(np.uint8) * 255
     mask = cv2.morphologyEx(
@@ -259,7 +296,7 @@ def _bg_color(cell):
     return np.median(pixels, axis=0)
 
 
-def _foreground_mask(cell, threshold=38, inner=0.05):
+def _foreground_mask(cell, threshold=None, inner=0.05):
     import numpy as np
 
     height, width = cell.shape[:2]
@@ -267,6 +304,40 @@ def _foreground_mask(cell, threshold=38, inner=0.05):
     diff = np.sqrt(
         ((cell.astype(float) - background) ** 2).sum(axis=2)
     )
+    # Адаптивный порог: на однотонных досках берём низкий порог,
+    # чтобы не терять светлые фигуры на светлых клетках (у некоторых
+    # тем от них остаётся тонкий контур). На текстурированных досках
+    # поднимаем порог по разбросу фона в углах клетки.
+    if threshold is None:
+        base = 18.0
+        n = 5
+        patches = [
+            cell[3:3 + n, 3:3 + n],
+            cell[3:3 + n, width - 3 - n:width - 3],
+            cell[height - 3 - n:height - 3, 3:3 + n],
+            cell[height - 3 - n:height - 3, width - 3 - n:width - 3],
+        ]
+        corner_diff = np.concatenate(
+            [
+                np.sqrt(
+                    (
+                        (
+                            patch.reshape(-1, 3).astype(float)
+                            - background
+                        )
+                        ** 2
+                    ).sum(axis=1)
+                )
+                for patch in patches
+                if patch.size
+            ]
+        ) if patches else np.zeros(1)
+        noise = (
+            float(np.percentile(corner_diff, 50))
+            if corner_diff.size
+            else 0.0
+        )
+        threshold = max(base, noise * 2.5 + 6.0)
     mask = diff > threshold
     mh, mw = int(height * inner), int(width * inner)
     mask[:mh, :] = False
@@ -324,62 +395,228 @@ def build_templates(board_rgb, display_rows):
     return templates
 
 
-def load_templates():
+def _profile_from_npz(data, prefix=""):
+    import numpy as np
+
+    templates = TemplateSet()
+    for piece in TEMPLATE_TYPES:
+        key = prefix + piece
+        if key not in data:
+            continue
+        try:
+            array = np.asarray(data[key], dtype=np.float32)
+        except Exception:
+            continue
+        if array.shape != (FEATURE_SIZE, FEATURE_SIZE):
+            continue
+        templates[piece] = array
+    if not templates:
+        return None
+    threshold = WHITE_PIECE_BRIGHTNESS
+    threshold_key = prefix + "threshold"
+    if threshold_key in data:
+        try:
+            threshold = float(np.asarray(data[threshold_key]).item())
+        except (TypeError, ValueError):
+            pass
+    signature = ()
+    signature_key = prefix + "signature"
+    if signature_key in data:
+        try:
+            signature = tuple(
+                int(value)
+                for value in np.asarray(data[signature_key]).tolist()
+            )
+        except (TypeError, ValueError):
+            signature = ()
+    return TemplateSet(
+        templates,
+        white_threshold=threshold,
+        signature=signature,
+    )
+
+
+def load_template_profiles():
+    """Загружает все сохранённые наборы шаблонов (разные сайты/темы)."""
+
     try:
         import numpy as np
 
         if not TEMPLATES_FILE.exists():
-            return None
-        data = np.load(str(TEMPLATES_FILE), allow_pickle=False)
-        version = int(data["version"]) if "version" in data else 0
-        if version != TEMPLATE_VERSION:
-            return None
-        templates = {}
-        for piece in TEMPLATE_TYPES:
-            if piece not in data:
-                return None
-            array = np.asarray(data[piece], dtype=np.float32)
-            if array.shape != (FEATURE_SIZE, FEATURE_SIZE):
-                return None
-            templates[piece] = array
-        return templates
+            return []
+        with np.load(str(TEMPLATES_FILE), allow_pickle=False) as data:
+            version = (
+                int(np.asarray(data["version"]).item())
+                if "version" in data
+                else 0
+            )
+            profiles = []
+            if version >= 2 and "profile_count" in data:
+                try:
+                    count = int(
+                        np.asarray(data["profile_count"]).item()
+                    )
+                except (TypeError, ValueError):
+                    count = 0
+                for index in range(max(0, count)):
+                    profile = _profile_from_npz(
+                        data, f"profile_{index}_"
+                    )
+                    if profile is not None:
+                        profiles.append(profile)
+            else:
+                # Формат версии 1: один набор прямо в корне .npz.
+                profile = _profile_from_npz(data)
+                if profile is not None:
+                    profiles.append(profile)
+            return profiles
     except Exception as error:
         log.info(f"[CHESS] Не удалось загрузить шаблоны: {error}")
-        return None
+        return []
+
+
+def load_templates():
+    profiles = load_template_profiles()
+    return profiles[-1] if profiles else None
+
+
+def _write_template_profiles(profiles):
+    import numpy as np
+
+    payload = {
+        "version": np.array(TEMPLATE_VERSION, dtype=np.int32),
+        "profile_count": np.array(len(profiles), dtype=np.int32),
+    }
+    for index, profile in enumerate(profiles):
+        prefix = f"profile_{index}_"
+        for piece in TEMPLATE_TYPES:
+            if piece not in profile:
+                continue
+            array = np.asarray(profile[piece], dtype=np.float32)
+            if array.shape != (FEATURE_SIZE, FEATURE_SIZE):
+                continue
+            payload[prefix + piece] = array
+        payload[prefix + "threshold"] = np.array(
+            float(
+                getattr(
+                    profile,
+                    "white_threshold",
+                    WHITE_PIECE_BRIGHTNESS,
+                )
+            ),
+            dtype=np.float32,
+        )
+        signature = getattr(profile, "signature", ()) or ()
+        payload[prefix + "signature"] = np.array(
+            [int(value) for value in signature],
+            dtype=np.int32,
+        )
+    TEMPLATES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(str(TEMPLATES_FILE), **payload)
 
 
 def save_templates(templates):
     try:
         import numpy as np
 
-        if not all(piece in templates for piece in TEMPLATE_TYPES):
+        if not isinstance(templates, dict):
             return False
-        TEMPLATES_FILE.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "version": np.array(TEMPLATE_VERSION, dtype=np.int32)
-        }
+        clean = {}
         for piece in TEMPLATE_TYPES:
-            payload[piece] = np.asarray(
-                templates[piece], dtype=np.float32
+            if piece not in templates:
+                continue
+            array = np.asarray(templates[piece], dtype=np.float32)
+            if array.shape != (FEATURE_SIZE, FEATURE_SIZE):
+                continue
+            clean[piece] = array
+        if not clean:
+            return False
+        threshold = getattr(
+            templates,
+            "white_threshold",
+            WHITE_PIECE_BRIGHTNESS,
+        )
+        signature = tuple(
+            int(value)
+            for value in (getattr(templates, "signature", ()) or ())
+        )
+        if signature:
+            # Набор с сигнатурой темы добавляем/обновляем в списке
+            # профилей, не затирая шаблоны других сайтов.
+            profiles = [
+                profile
+                for profile in load_template_profiles()
+                if getattr(profile, "signature", ())
+            ]
+            new_profile = TemplateSet(
+                clean,
+                white_threshold=threshold,
+                signature=signature,
             )
-        np.savez_compressed(str(TEMPLATES_FILE), **payload)
+            replaced = False
+            for index, profile in enumerate(profiles):
+                if _signatures_close(
+                    profile.signature, new_profile.signature
+                ):
+                    # Не теряем шаблоны типов фигур, которых сейчас нет
+                    # на доске (например, ферзь уже срублен).
+                    merged = {
+                        piece: profile[piece]
+                        for piece in TEMPLATE_TYPES
+                        if piece in profile
+                    }
+                    merged.update(clean)
+                    profiles[index] = TemplateSet(
+                        merged,
+                        white_threshold=threshold,
+                        signature=signature,
+                    )
+                    replaced = True
+                    break
+            if not replaced:
+                profiles.append(new_profile)
+            profiles = profiles[-MAX_TEMPLATE_PROFILES:]
+        else:
+            profiles = [
+                TemplateSet(
+                    clean,
+                    white_threshold=threshold,
+                    signature=(),
+                )
+            ]
+        _write_template_profiles(profiles)
         return True
     except Exception as error:
         log.info(f"[CHESS] Не удалось сохранить шаблоны: {error}")
         return False
 
 
-def recognize_board(board_rgb, templates, empty_ratio=EMPTY_RATIO):
+def recognize_board(
+    board_rgb,
+    templates,
+    empty_ratio=EMPTY_RATIO,
+    white_threshold=None,
+):
     """Распознаёт 8x8 клеток. Возвращает (rows, min_confidence)."""
 
     import numpy as np
 
     if not templates:
         raise ValueError("Шаблоны фигур не загружены.")
+    if white_threshold is None:
+        white_threshold = getattr(
+            templates,
+            "white_threshold",
+            WHITE_PIECE_BRIGHTNESS,
+        )
+    white_threshold = float(white_threshold)
     flat_templates = {
         piece: (array.flatten(), float(np.linalg.norm(array)))
         for piece, array in templates.items()
+        if piece in TEMPLATE_TYPES
     }
+    if not flat_templates:
+        raise ValueError("Шаблоны фигур не загружены.")
     rows = []
     scores = []
     for row in range(8):
@@ -405,10 +642,106 @@ def recognize_board(board_rgb, templates, empty_ratio=EMPTY_RATIO):
                     best_score = score
                     best_piece = piece
             scores.append(best_score)
-            white = brightness > 130.0
+            # Порог подбирается при калибровке под конкретную тему
+            # (на светлых клетках белая фигура может быть темнее 130).
+            white = brightness > white_threshold
             line += best_piece if white else best_piece.lower()
         rows.append(line)
     return rows, (min(scores) if scores else 1.0)
+
+
+def _infer_bottom_from_rows(rows):
+    """Ориентация доски по цвету фигур в нижних двух рядах."""
+
+    if not isinstance(rows, (list, tuple)) or len(rows) != 8:
+        return None
+    white = 0
+    black = 0
+    for row in rows[6:8]:
+        for char in row:
+            if char == ".":
+                continue
+            if char.isupper():
+                white += 1
+            else:
+                black += 1
+    if white > black:
+        return "white"
+    if black > white:
+        return "black"
+    return None
+
+
+def _board_color_signature(board_rgb):
+    """Грубая цветовая сигнатура доски (светлые/тёмные клетки)."""
+
+    import numpy as np
+
+    try:
+        samples = {0: [], 1: []}
+        for row in range(8):
+            for col in range(8):
+                cell = _get_cell(board_rgb, row, col)
+                samples[(row + col) % 2].append(_bg_color(cell))
+        medians = [
+            np.median(np.asarray(values, dtype=float), axis=0)
+            for values in samples.values()
+            if values
+        ]
+        if len(medians) < 2:
+            return ()
+        medians.sort(key=lambda color: float(color.mean()))
+        dark, light = medians[0], medians[1]
+        step = SIGNATURE_ROUND
+        values = [
+            int(round(float(channel) / step)) * step
+            for channel in (*light, *dark)
+        ]
+        return tuple(values)
+    except Exception:
+        return ()
+
+
+def _threshold_from_labeled_board(board_rgb, display_rows):
+    """Подбирает порог белая/чёрная по размеченной Vision доске."""
+
+    white_values = []
+    black_values = []
+    for row in range(8):
+        for col in range(8):
+            symbol = display_rows[row][col]
+            if symbol == ".":
+                continue
+            cell = _get_cell(board_rgb, row, col)
+            _crop, brightness, ratio = _cell_features(cell)
+            if ratio < EMPTY_RATIO:
+                continue
+            if symbol.isupper():
+                white_values.append(float(brightness))
+            else:
+                black_values.append(float(brightness))
+    if not white_values or not black_values:
+        return WHITE_PIECE_BRIGHTNESS
+    white_min = min(white_values)
+    white_mean = sum(white_values) / len(white_values)
+    black_max = max(black_values)
+    black_mean = sum(black_values) / len(black_values)
+    if white_mean <= black_mean:
+        return WHITE_PIECE_BRIGHTNESS
+    if white_min > black_max:
+        threshold = (white_min + black_max) / 2.0
+    else:
+        threshold = (white_mean + black_mean) / 2.0
+    return max(35.0, min(190.0, float(threshold)))
+
+
+def _signatures_close(first, second, tolerance=14):
+    if not first or not second or len(first) != len(second):
+        return False
+    return all(
+        abs(int(a) - int(b)) <= tolerance
+        for a, b in zip(first, second, strict=False)
+    )
 
 
 def _find_move_to_placement(board, target_placement):
@@ -503,7 +836,7 @@ def _vision_raw(image, prompt, max_tokens=500):
             "max_completion_tokens": max(200, int(max_tokens)),
             "stream": False,
         },
-        timeout=60,
+        timeout=VISION_TIMEOUT,
     )
     response.raise_for_status()
     data = response.json()
@@ -527,9 +860,11 @@ def vision_board_state(window_image):
         '"confidence": 0..1}. '
         "placement — расположение фигур ровно как на экране: верхняя строка — "
         "верхний ряд доски на экране, слева направо как на экране; используй "
-        "KQRBNP для белых и kqrbnp для чёрных. bottom — какие фигуры внизу "
-        "экрана. side_to_move — чей сейчас ход (ищи подсказку «Ваш ход», "
-        "«Ход соперника» или активные часы)."
+        "KQRBNP для белых и kqrbnp для чёрных. Каждая фигура должна стоять "
+        "ровно на одной клетке — не дублируй фигуру на старой и новой "
+        "клетке. Пешки не могут стоять на 1-й и 8-й горизонталях. "
+        "bottom — какие фигуры внизу экрана. side_to_move — чей сейчас ход "
+        "(ищи подсказку «Ваш ход», «Ход соперника» или активные часы)."
     )
     content = _vision_raw(window_image, prompt, max_tokens=500)
     state = _parse_json_object(content)
@@ -554,27 +889,176 @@ def vision_board_state(window_image):
     }
 
 
-def _placement_from_vision_state(state):
-    candidates = []
-    rows = state["rows"]
-    bottom = state["bottom"]
-    # Вариант 1: модель вернула строки как на экране.
+def reconcile_vision_rows(vision_rows, observed_rows):
+    """Исправляет невозможные клетки Vision по локальной маске занятости.
+
+    VLM иногда дублирует фигуру (например, оставляет пешку на e2 и
+    одновременно переносит её на e4). Если шаблонный распознаватель
+    уверенно видит пустую клетку, пробуем минимальные правки FEN и
+    принимаем только позицию, допустимую по правилам шахмат.
+    """
+
+    import itertools
+
+    if (
+        not isinstance(vision_rows, (list, tuple))
+        or not isinstance(observed_rows, (list, tuple))
+        or len(vision_rows) != 8
+        or len(observed_rows) != 8
+    ):
+        return None
+    if any(len(row) != 8 for row in (*vision_rows, *observed_rows)):
+        return None
+    rows = [list(row) for row in vision_rows]
+    original = placement_from_rows(rows)
+    if _placement_is_valid(original):
+        return rows
+
+    # Основной частый сбой: VLM рисует фигуру одновременно на исходной и
+    # целевой клетке. Ищем наименьшее число клеток, где локальная маска
+    # уверенно говорит «пусто», и проверяем легальность позиции.
+    conflicts = [
+        (row, col)
+        for row in range(8)
+        for col in range(8)
+        if rows[row][col] != "." and observed_rows[row][col] == "."
+    ]
+    max_edits = min(4, len(conflicts))
+    for edit_count in range(1, max_edits + 1):
+        for removed in itertools.combinations(conflicts, edit_count):
+            candidate = [line[:] for line in rows]
+            for row, col in removed:
+                candidate[row][col] = "."
+            if _placement_is_valid(placement_from_rows(candidate)):
+                log.info(
+                    "[CHESS] Исправил невозможную позицию Vision по "
+                    "локальной маске: удалено клеток %s.",
+                    len(removed),
+                )
+                return candidate
+    return None
+
+
+def _placement_from_vision_state(state, observed_rows=None):
+    rows = [str(row) for row in state["rows"]]
+    bottom = str(state.get("bottom") or "white").strip().lower()
+    if bottom not in ("white", "black"):
+        bottom = "white"
+    inferred = _infer_bottom_from_rows(rows)
+    if bottom == "black" and inferred == "white":
+        # VLM часто отвечает FEN со стороны белых, забывая про
+        # ориентацию экрана. Разворачиваем строки в экранную систему,
+        # чтобы и позиция, и сверка с локальной маской были верными.
+        rows = flip_rows(rows)
     try:
-        candidates.append(placement_white_from_display(rows, bottom))
-    except ValueError:
-        pass
-    # Вариант 2: модель вернула FEN со стороны белых.
-    try:
-        candidates.append(placement_from_rows(rows))
-    except ValueError:
-        pass
-    for placement in candidates:
+        placement = placement_white_from_display(rows, bottom)
         if _placement_is_valid(placement):
             return placement
+    except ValueError:
+        pass
+    corrected = reconcile_vision_rows(rows, observed_rows)
+    if corrected is not None:
+        try:
+            corrected_placement = placement_white_from_display(
+                corrected, bottom
+            )
+        except ValueError:
+            corrected_placement = None
+        if (
+            corrected_placement is not None
+            and _placement_is_valid(corrected_placement)
+        ):
+            return corrected_placement
+    # Резерв: строки всё же были FEN со стороны белых.
+    try:
+        placement = placement_from_rows(rows)
+        if _placement_is_valid(placement):
+            return placement
+    except ValueError:
+        pass
     raise RuntimeError(
         "Vision вернул некорректную шахматную позицию: "
         + str(state.get("raw") or "")[:200]
     )
+
+
+def _calibrate_templates(board_rgb, display_rows, existing=None):
+    """Переобучает локальные шаблоны под стиль конкретной доски.
+
+    Свежие изображения фигур берутся из текущей позиции, которую только
+    что проверил Vision. Старые шаблоны используются только для типов
+    фигур, которых нет на доске (например, ферзь уже срублен), и лишь
+    если такой объединённый набор всё равно распознаёт доску. Порог
+    «белая/чёрная» подбирается под конкретную тему.
+    """
+
+    display_rows = [str(row) for row in display_rows]
+    fresh = build_templates(board_rgb, display_rows)
+    if not fresh:
+        return None, 0.0
+    threshold = _threshold_from_labeled_board(
+        board_rgb, display_rows
+    )
+    signature = _board_color_signature(board_rgb)
+    candidates = []
+    missing = [
+        piece
+        for piece in TEMPLATE_TYPES
+        if piece not in fresh
+        and isinstance(existing, dict)
+        and piece in existing
+    ]
+    if missing:
+        merged = {
+            piece: existing[piece]
+            for piece in TEMPLATE_TYPES
+            if piece in existing
+        }
+        merged.update(fresh)
+        candidates.append(
+            TemplateSet(
+                merged,
+                white_threshold=threshold,
+                signature=signature,
+            )
+        )
+        candidates.append(
+            TemplateSet(
+                merged,
+                white_threshold=WHITE_PIECE_BRIGHTNESS,
+                signature=signature,
+            )
+        )
+    candidates.append(
+        TemplateSet(
+            fresh,
+            white_threshold=threshold,
+            signature=signature,
+        )
+    )
+    if abs(threshold - WHITE_PIECE_BRIGHTNESS) > 1.0:
+        candidates.append(
+            TemplateSet(
+                fresh,
+                white_threshold=WHITE_PIECE_BRIGHTNESS,
+                signature=signature,
+            )
+        )
+    best_score = 0.0
+    for candidate in candidates:
+        try:
+            recognized, score = recognize_board(
+                board_rgb, candidate
+            )
+        except Exception as error:
+            log.info(
+                f"[CHESS] Проверка новой калибровки не удалась: {error}"
+            )
+            continue
+        best_score = max(best_score, float(score))
+        if recognized == display_rows and score >= 0.55:
+            return candidate, float(score)
+    return None, float(best_score)
 
 
 def vision_placement_from_window(window_image):
@@ -598,7 +1082,16 @@ def find_engine_path(config=None):
         or ""
     ).strip()
     if explicit:
-        candidates.append(Path(explicit))
+        explicit_path = Path(explicit)
+        try:
+            if explicit_path.is_dir():
+                candidates.extend(
+                    sorted(explicit_path.rglob("stockfish*.exe"))
+                )
+            else:
+                candidates.append(explicit_path)
+        except OSError:
+            candidates.append(explicit_path)
     for root in (
         DATA_DIR / "engines",
         BASE_DIR / "data" / "engines",
@@ -622,11 +1115,31 @@ def find_engine_path(config=None):
     return ""
 
 
+def _engine_popen_kwargs():
+    """Не даёт Stockfish открывать отдельное консольное окно."""
+
+    kwargs = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(
+            subprocess, "CREATE_NO_WINDOW", 0x08000000
+        )
+        try:
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = 0  # SW_HIDE
+            kwargs["startupinfo"] = startupinfo
+        except Exception:
+            pass
+    return kwargs
+
+
 class _StockfishEngine:
     def __init__(self, path, skill_level=None):
         import chess.engine
 
-        self._engine = chess.engine.SimpleEngine.popen_uci(path)
+        self._engine = chess.engine.SimpleEngine.popen_uci(
+            path, **_engine_popen_kwargs()
+        )
         options = {}
         if skill_level is not None:
             try:
@@ -765,13 +1278,44 @@ def find_chess_window(title_substring=""):
     return hwnd, title, rect
 
 
+def _visible_window_rect(hwnd):
+    """Рамка окна ровно в тех координатах, в которых его снимает capture.
+
+    ``GetWindowRect`` включает невидимую рамку-тень DWM (на Windows 10/11
+    это ~9 px), а PrintWindow/ImageGrab снимают видимую область. Из-за
+    этой разницы клики уезжали на несколько пикселей от центра клетки.
+    """
+
+    try:
+        from app import screen_capture
+
+        left, top, width, height = screen_capture.window_rect(hwnd)
+        return (
+            int(left),
+            int(top),
+            int(left + width),
+            int(top + height),
+        )
+    except Exception:
+        import win32gui
+
+        return win32gui.GetWindowRect(hwnd)
+
+
 def _force_foreground(hwnd):
     import ctypes
 
     import win32con
     import win32gui
+    import win32process
 
-    if win32gui.GetForegroundWindow() == hwnd:
+    def current():
+        try:
+            return win32gui.GetForegroundWindow()
+        except Exception:
+            return 0
+
+    if current() == hwnd:
         return True
     try:
         win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
@@ -780,6 +1324,53 @@ def _force_foreground(hwnd):
     try:
         win32gui.SetForegroundWindow(hwnd)
     except Exception:
+        pass
+    if current() != hwnd:
+        foreground = current()
+        current_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+        target_tids = []
+        for candidate in (foreground, hwnd):
+            if not candidate:
+                continue
+            try:
+                tid = int(
+                    win32process.GetWindowThreadProcessId(candidate)[0]
+                )
+            except Exception:
+                tid = 0
+            if tid and tid != current_tid and tid not in target_tids:
+                target_tids.append(tid)
+        attached = []
+        try:
+            for tid in target_tids:
+                try:
+                    if ctypes.windll.user32.AttachThreadInput(
+                        current_tid, tid, True
+                    ):
+                        attached.append(tid)
+                except Exception:
+                    pass
+            try:
+                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+            except Exception:
+                pass
+            try:
+                win32gui.BringWindowToTop(hwnd)
+            except Exception:
+                pass
+            try:
+                win32gui.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+        finally:
+            for tid in attached:
+                try:
+                    ctypes.windll.user32.AttachThreadInput(
+                        current_tid, tid, False
+                    )
+                except Exception:
+                    pass
+    if current() != hwnd:
         ctypes.windll.user32.keybd_event(0x12, 0, 0, 0)
         try:
             win32gui.SetForegroundWindow(hwnd)
@@ -788,7 +1379,56 @@ def _force_foreground(hwnd):
         finally:
             ctypes.windll.user32.keybd_event(0x12, 0, 2, 0)
     time.sleep(0.2)
-    return win32gui.GetForegroundWindow() == hwnd
+    return current() == hwnd
+
+
+@contextlib.contextmanager
+def _temporarily_on_top(hwnd):
+    """Поднимает окно игры выше always-on-top HUD JARVIS на время клика.
+
+    Иначе HUD (topmost) перехватывает клики мыши, даже если окно игры
+    формально стало foreground-окном.
+    """
+
+    import win32con
+    import win32gui
+
+    changed = False
+    try:
+        style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+        if not (style & win32con.WS_EX_TOPMOST):
+            win32gui.SetWindowPos(
+                hwnd,
+                win32con.HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                win32con.SWP_NOMOVE
+                | win32con.SWP_NOSIZE
+                | win32con.SWP_NOACTIVATE,
+            )
+            changed = True
+    except Exception:
+        changed = False
+    try:
+        yield changed
+    finally:
+        if changed:
+            try:
+                win32gui.SetWindowPos(
+                    hwnd,
+                    win32con.HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    win32con.SWP_NOMOVE
+                    | win32con.SWP_NOSIZE
+                    | win32con.SWP_NOACTIVATE,
+                )
+            except Exception:
+                pass
 
 
 def _capture_window_rgb(hwnd):
@@ -836,7 +1476,7 @@ class ChessSession:
         move_time=None,
         max_moves=0,
         skill_level=None,
-        poll_interval=1.0,
+        poll_interval=0.4,
         opponent_timeout=180.0,
     ):
         config = _read_config()
@@ -891,10 +1531,58 @@ class ChessSession:
         self._pyautogui = None
         self._lock = threading.RLock()
         self._last_opponent_san = ""
+        self._last_vision_at = 0.0
+        self._last_recognition_warning_at = 0.0
+        self._allow_vision_fallback = True
+        self._move_input_method = "click"
 
     # ------------------------------------------------------------
     # инициализация
     # ------------------------------------------------------------
+
+    def _match_local_profiles(self, board_rgb, profiles):
+        """Ищет среди сохранённых профилей подходящий к текущей доске."""
+
+        best = None
+        for profile in profiles or ():
+            if not profile:
+                continue
+            try:
+                rows, score = recognize_board(board_rgb, profile)
+            except Exception:
+                continue
+            inferred = _infer_bottom_from_rows(rows)
+            bottoms = []
+            if inferred:
+                bottoms.append(inferred)
+            for value in ("white", "black"):
+                if value not in bottoms:
+                    bottoms.append(value)
+            placement = None
+            chosen_bottom = None
+            for bottom in bottoms:
+                try:
+                    candidate = placement_white_from_display(
+                        rows, bottom
+                    )
+                except ValueError:
+                    continue
+                if _placement_is_valid(candidate):
+                    placement = candidate
+                    chosen_bottom = bottom
+                    break
+            if placement is None:
+                continue
+            entry = {
+                "templates": profile,
+                "rows": rows,
+                "score": float(score),
+                "bottom": chosen_bottom,
+                "placement": placement,
+            }
+            if best is None or entry["score"] > best["score"]:
+                best = entry
+        return best
 
     def prepare(self):
         self._pyautogui = _ensure_windows_ready()
@@ -915,70 +1603,136 @@ class ChessSession:
                 "Не вижу шахматную доску в окне. Откройте партию так, "
                 "чтобы доска была видна целиком."
             )
-        templates = load_templates()
+        profiles = load_template_profiles()
+        local = self._match_local_profiles(board_rgb, profiles)
         vision_state = None
         vision_error = ""
         try:
             vision_state = vision_board_state(window_image)
+            self._last_vision_at = time.monotonic()
         except Exception as error:
             vision_error = str(error)
             log.info(f"[CHESS] Vision недоступен: {error}")
-        if vision_state is None:
-            if templates is None:
-                raise RuntimeError(
-                    "Не удалось распознать доску через Groq Vision: "
-                    + (vision_error or "неизвестная ошибка")
-                )
-            self.bottom = "white"
-            placement = None
-            turn_default = "white"
-        else:
-            self.bottom = vision_state["bottom"]
-            placement = None
-            turn_default = vision_state["side_to_move"]
-        if templates is None:
-            if vision_state is None:
-                raise RuntimeError(
-                    "Для первой калибровки нужен Groq Vision "
-                    "(GROQ_API_KEY в .env)."
-                )
-            placement = _placement_from_vision_state(vision_state)
-            display_rows = display_rows_from_placement(
-                placement, self.bottom
-            )
-            fresh = build_templates(board_rgb, display_rows)
-            if not all(piece in fresh for piece in TEMPLATE_TYPES):
-                raise RuntimeError(
-                    "На доске не хватает типов фигур для калибровки. "
-                    "Начните новую партию с начальной позиции."
-                )
-            # Дополняем уже сохранённые шаблоны новыми, если они есть.
-            old = load_templates() or {}
-            merged = dict(old)
-            merged.update(fresh)
-            self.templates = merged
-            save_templates(merged)
-        else:
-            self.templates = templates
-            recognized, score = recognize_board(board_rgb, templates)
+
+        vision_placement = None
+        if vision_state is not None:
             try:
-                recognized_placement = placement_white_from_display(
-                    recognized, self.bottom
+                vision_placement = _placement_from_vision_state(
+                    vision_state,
+                    observed_rows=(
+                        local["rows"] if local is not None else None
+                    ),
                 )
-            except ValueError:
-                recognized_placement = None
-            valid = bool(
-                recognized_placement
-                and _placement_is_valid(recognized_placement)
-            )
-            if valid and score >= 0.55:
-                placement = recognized_placement
+            except Exception as error:
+                log.info(
+                    "[CHESS] Vision вернул некорректную позицию: "
+                    f"{error}"
+                )
+
+        placement = None
+        turn_default = "unknown"
+        local_trusted = bool(
+            local is not None
+            and local["score"] >= LOCAL_TRUST_SCORE
+            and getattr(local["templates"], "signature", ())
+        )
+        if local_trusted:
+            self.templates = local["templates"]
+            self.bottom = local["bottom"]
+            placement = local["placement"]
+            if (
+                vision_state is not None
+                and vision_placement == placement
+            ):
+                turn_default = vision_state["side_to_move"]
+                log.info(
+                    "[CHESS] Локальные шаблоны совпали с Vision "
+                    f"(confidence={local['score']:.2f})."
+                )
+            elif vision_state is not None:
+                log.info(
+                    "[CHESS] Локальные шаблоны распознали доску "
+                    f"(confidence={local['score']:.2f}); позиция Vision "
+                    "не совпала — доверяю шаблонам."
+                )
             else:
-                if vision_state is None:
-                    raise RuntimeError(
-                        "Не удалось распознать позицию на доске."
-                    )
-                placement = _placement_from_vision_state(vision_state)
+                log.info(
+                    "[CHESS] Локальные шаблоны распознали доску "
+                    f"(confidence={local['score']:.2f})."
+                )
+        elif vision_state is not None and vision_placement is not None:
+            vision_bottom = vision_state.get("bottom") or "white"
+            if vision_bottom not in ("white", "black"):
+                vision_bottom = "white"
+            display_rows = display_rows_from_placement(
+                vision_placement, vision_bottom
+            )
+            calibrated, calibrated_score = _calibrate_templates(
+                board_rgb,
+                display_rows,
+                existing=(
+                    local["templates"]
+                    if local is not None
+                    else (profiles[-1] if profiles else None)
+                ),
+            )
+            if calibrated is not None:
+                self.templates = calibrated
+                self.bottom = vision_bottom
+                placement = vision_placement
+                turn_default = vision_state["side_to_move"]
+                save_templates(calibrated)
+                log.info(
+                    "[CHESS] Откалибровал шаблоны под стиль текущей "
+                    "доски "
+                    f"(confidence={calibrated_score:.2f})."
+                )
+            elif local is not None and local["score"] >= 0.55:
+                self.templates = local["templates"]
+                self.bottom = local["bottom"]
+                placement = local["placement"]
+                if vision_placement == placement:
+                    turn_default = vision_state["side_to_move"]
+                log.info(
+                    "[CHESS] Калибровка по Vision не подтвердилась; "
+                    "оставляю допустимое локальное распознавание "
+                    f"(confidence={local['score']:.2f})."
+                )
+            else:
+                raise RuntimeError(
+                    "Не удалось надёжно распознать фигуры: Vision вернул "
+                    "позицию, но автоматическая калибровка не подтвердила "
+                    f"её (score={calibrated_score:.2f}). Откройте "
+                    "начальную позицию и повторите запуск."
+                )
+        elif local is not None and local["score"] >= 0.55:
+            self.templates = local["templates"]
+            self.bottom = local["bottom"]
+            placement = local["placement"]
+            if vision_state is None:
+                log.info(
+                    "[CHESS] Vision недоступен; использую локальные "
+                    "шаблоны "
+                    f"(confidence={local['score']:.2f})."
+                )
+            else:
+                log.info(
+                    "[CHESS] Vision не дал корректной позиции; "
+                    "использую локальные шаблоны "
+                    f"(confidence={local['score']:.2f})."
+                )
+        elif vision_state is None:
+            raise RuntimeError(
+                "Не удалось распознать доску: Groq Vision недоступен "
+                f"({vision_error or 'нет ответа'}), а сохранённые шаблоны "
+                "не подходят к фигурам на экране. Откройте начальную "
+                "позицию и повторите запуск."
+            )
+        else:
+            raise RuntimeError(
+                "Vision не смог определить корректную шахматную позицию "
+                "на доске. Откройте начальную позицию и повторите запуск."
+            )
 
         if self.play_as in ("white", "black"):
             self.user_color = self.play_as
@@ -1016,9 +1770,8 @@ class ChessSession:
 
     def _update_geometry_from_capture(self):
         import numpy as np
-        import win32gui
 
-        rect = win32gui.GetWindowRect(self.hwnd)
+        rect = _visible_window_rect(self.hwnd)
         window_image = _capture_window_rgb(self.hwnd)
         rgb = np.array(window_image.convert("RGB"))
         bbox = find_board_bbox(rgb)
@@ -1054,9 +1807,51 @@ class ChessSession:
         placement = placement_white_from_display(rows, self.bottom)
         if _placement_is_valid(placement) and score >= 0.55:
             return placement, rows, score, window_image
-        # Резерв: спрашиваем Vision по свежему снимку окна.
-        via_vision = vision_placement_from_window(window_image)
-        return via_vision, rows, score, window_image
+        if not self._allow_vision_fallback:
+            raise RuntimeError(
+                "Низкая уверенность распознавания фигур "
+                f"(score={score:.2f})."
+            )
+        # Резерв: Vision не чаще раза в несколько секунд, иначе анимация
+        # одного хода может породить десятки платных/лимитируемых запросов.
+        now = time.monotonic()
+        if now - self._last_vision_at < VISION_MIN_INTERVAL:
+            raise RuntimeError(
+                "Низкая уверенность распознавания фигур "
+                f"(score={score:.2f}); жду повторного кадра."
+            )
+        self._last_vision_at = now
+        vision_state = vision_board_state(window_image)
+        expected_bottom = self.bottom
+        if vision_state.get("bottom") != expected_bottom:
+            vision_state = dict(vision_state)
+            vision_state["bottom"] = expected_bottom
+        via_vision = _placement_from_vision_state(
+            vision_state, observed_rows=rows
+        )
+        display_rows = display_rows_from_placement(
+            via_vision, expected_bottom
+        )
+        calibrated, calibrated_score = _calibrate_templates(
+            board_rgb, display_rows, existing=self.templates
+        )
+        if calibrated is not None:
+            self.templates = calibrated
+            save_templates(calibrated)
+            log.info(
+                "[CHESS] Обновил шаблоны по ходу партии "
+                f"(confidence={calibrated_score:.2f})."
+            )
+        warning_now = time.monotonic()
+        if (
+            warning_now - self._last_recognition_warning_at >= 10.0
+        ):
+            self._last_recognition_warning_at = warning_now
+            log.info(
+                "[CHESS] Vision восстановил позицию после слабого "
+                f"локального распознавания (score={score:.2f})."
+            )
+        return via_vision, display_rows, score, window_image
 
     def _recognize_stable(self, attempts=3, delay=0.25):
         """Несколько попыток, чтобы переждать анимацию хода."""
@@ -1136,12 +1931,63 @@ class ChessSession:
             raise RuntimeError("Партия уже завершена.")
         if not _is_user_turn(board, self.user_color):
             raise RuntimeError("Сейчас ход соперника.")
-        engine = self._ensure_engine()
-        if engine is not None:
-            move = engine.best_move(board, self.move_time)
-            if move is not None:
+        for _attempt in range(2):
+            engine = self._ensure_engine()
+            if engine is None:
+                break
+            try:
+                move = engine.best_move(board, self.move_time)
+            except Exception as error:
+                log.info(
+                    "[CHESS] Stockfish дал сбой, перезапускаю движок: "
+                    f"{type(error).__name__}: {error}"
+                )
+                self._close_engine()
+                continue
+            if move is not None and move in board.legal_moves:
                 return move
+            break
         return _llm_best_move(board)
+
+    @contextlib.contextmanager
+    def _local_recognition_only(self):
+        previous = self._allow_vision_fallback
+        self._allow_vision_fallback = False
+        try:
+            yield
+        finally:
+            self._allow_vision_fallback = previous
+
+    def _sync_before_move(self):
+        """Сверяет внутреннюю доску с экраном перед ходом."""
+
+        try:
+            with self._local_recognition_only():
+                placement, _rows, _score, _img = self._recognize_now()
+        except Exception:
+            return
+        board = self.board
+        if board is None or placement == board.board_fen():
+            return
+        try:
+            new_board = build_board(
+                placement, _color_letter(self.user_color)
+            )
+        except ValueError:
+            return
+        self.board = new_board
+        log.info(
+            "[CHESS] Позиция на экране отличалась от внутренней — "
+            "синхронизировал доску перед ходом."
+        )
+
+    def _deselect(self, point):
+        """Снимает выделение фигуры повторным кликом по исходной клетке."""
+
+        try:
+            self._click(point)
+        except Exception:
+            pass
 
     def _square_center(self, square_name):
         import chess
@@ -1196,17 +2042,25 @@ class ChessSession:
         after = self._expected_placement(move)
         expected = after.board_fen()
         deadline = time.monotonic() + float(timeout)
-        while time.monotonic() < deadline:
-            time.sleep(0.15)
-            try:
-                placement, _rows, _score, _img = self._recognize_now()
-            except Exception:
-                continue
-            if placement == expected:
-                return True, None
-            opponent_move = _find_move_to_placement(after, placement)
-            if opponent_move is not None:
-                return True, opponent_move
+        with self._local_recognition_only():
+            while (
+                time.monotonic() < deadline
+                and not self._stop.is_set()
+            ):
+                time.sleep(0.15)
+                try:
+                    placement, _rows, _score, _img = (
+                        self._recognize_now()
+                    )
+                except Exception:
+                    continue
+                if placement == expected:
+                    return True, None
+                opponent_move = _find_move_to_placement(
+                    after, placement
+                )
+                if opponent_move is not None:
+                    return True, opponent_move
         return False, None
 
     def make_our_move(self):
@@ -1217,38 +2071,96 @@ class ChessSession:
             raise RuntimeError("Партия уже завершена.")
         if not _is_user_turn(board, self.user_color):
             raise RuntimeError("Сейчас ход соперника.")
+        if self._stop.is_set():
+            raise RuntimeError("Остановлено пользователем.")
+        self._sync_before_move()
+        board = self.board
+        if board.is_game_over():
+            raise RuntimeError("Партия уже завершена.")
+        if not _is_user_turn(board, self.user_color):
+            raise RuntimeError("Сейчас ход соперника.")
         move = self._choose_move()
         san = board.san(move)
         uci = chess.Board.uci(board, move)
-        if not _force_foreground(self.hwnd):
-            log.info("[CHESS] Не удалось вывести окно на передний план.")
-        self._update_geometry_from_capture()
-        source = self._square_center(chess.square_name(move.from_square))
-        target = self._square_center(chess.square_name(move.to_square))
+        if self._stop.is_set():
+            raise RuntimeError("Остановлено пользователем.")
         applied = False
         opponent_reply = None
-        # Вариант 1: клик по исходной клетке, затем по целевой.
-        self._click(source)
-        time.sleep(0.18)
-        self._click(target)
-        applied, opponent_reply = self._wait_for_our_move(
-            move, timeout=1.6
-        )
-        if not applied:
-            # Вариант 2: перетаскивание фигуры.
-            self._drag(source, target)
-            applied, opponent_reply = self._wait_for_our_move(
-                move, timeout=2.0
+        with _temporarily_on_top(self.hwnd):
+            if not _force_foreground(self.hwnd):
+                raise RuntimeError(
+                    "Не удалось вывести окно игры на передний план — "
+                    "не кликаю мышью, чтобы не попасть в другое окно."
+                )
+            self._update_geometry_from_capture()
+            source = self._square_center(
+                chess.square_name(move.from_square)
             )
-        if not applied and move.promotion:
-            # Возможно, открылся выбор фигуры превращения — жмём «ферзь».
-            try:
-                self._pyautogui.press("q")
-            except Exception:
-                pass
-            applied, opponent_reply = self._wait_for_our_move(
-                move, timeout=1.5
+            target = self._square_center(
+                chess.square_name(move.to_square)
             )
+            if move.promotion:
+                self._click(source)
+                time.sleep(0.18)
+                self._click(target)
+                applied, opponent_reply = self._wait_for_our_move(
+                    move, timeout=1.0
+                )
+                if not applied:
+                    # Выбор ферзя: клавиша Q (Lichess/Chess.com) или
+                    # повторный клик по клетке превращения.
+                    try:
+                        self._pyautogui.press("q")
+                    except Exception:
+                        pass
+                    applied, opponent_reply = (
+                        self._wait_for_our_move(move, timeout=1.5)
+                    )
+                if not applied:
+                    self._click(target)
+                    applied, opponent_reply = (
+                        self._wait_for_our_move(move, timeout=1.5)
+                    )
+                if not applied:
+                    self._drag(source, target)
+                    time.sleep(0.2)
+                    try:
+                        self._pyautogui.press("q")
+                    except Exception:
+                        pass
+                    self._click(target)
+                    applied, opponent_reply = (
+                        self._wait_for_our_move(move, timeout=1.8)
+                    )
+            else:
+                preferred = self._move_input_method
+                alternative = "drag" if preferred == "click" else "click"
+                for attempt, method in enumerate((preferred, alternative, preferred)):
+                    if attempt:
+                        self._deselect(source)
+                        if not _force_foreground(self.hwnd):
+                            raise RuntimeError(
+                                "Окно игры потеряло фокус во время хода."
+                            )
+                        self._update_geometry_from_capture()
+                        source = self._square_center(
+                            chess.square_name(move.from_square)
+                        )
+                        target = self._square_center(
+                            chess.square_name(move.to_square)
+                        )
+                    if method == "drag":
+                        self._drag(source, target)
+                    else:
+                        self._click(source)
+                        time.sleep(0.12)
+                        self._click(target)
+                    applied, opponent_reply = self._wait_for_our_move(
+                        move, timeout=1.5 if method == "click" else 2.0
+                    )
+                    if applied:
+                        self._move_input_method = method
+                        break
         if not applied:
             raise RuntimeError(
                 f"Ход {san} ({uci}) не применился на доске за отведённое "
@@ -1278,25 +2190,67 @@ class ChessSession:
         )
         deadline = time.monotonic() + max(1.0, timeout)
         expected_side = _color_letter(self.user_color)
+        next_report_at = time.monotonic() + 15.0
+        last_bad_position = ""
         while not self._stop.is_set():
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            if now >= deadline:
+                try:
+                    placement, _rows, _score, _img = self._recognize_stable(
+                        attempts=2, delay=0.2
+                    )
+                    move = _find_move_to_placement(board, placement)
+                    if move is not None:
+                        san = board.san(move)
+                        board.push(move)
+                        log.info(
+                            "[CHESS] Распознал ход соперника на последней "
+                            f"проверке: {san}."
+                        )
+                        return san
+                except Exception as error:
+                    log.info(
+                        "[CHESS] Финальная проверка хода соперника: "
+                        f"{type(error).__name__}: {error}"
+                    )
                 return None
-            time.sleep(self.poll_interval)
+            if self._stop.wait(self.poll_interval):
+                return None
             try:
                 placement, _rows, _score, _img = self._recognize_now()
-            except Exception:
+            except Exception as error:
+                if time.monotonic() >= next_report_at:
+                    log.info(
+                        "[CHESS] Жду ход соперника; распознавание пока "
+                        f"неуверенное: {type(error).__name__}: {error}"
+                    )
+                    next_report_at = time.monotonic() + 15.0
                 continue
             if placement == board.board_fen():
+                if time.monotonic() >= next_report_at:
+                    log.info(
+                        "[CHESS] Жду ход соперника; доска пока не "
+                        "изменилась."
+                    )
+                    next_report_at = time.monotonic() + 15.0
                 continue
             move = _find_move_to_placement(board, placement)
             if move is not None:
                 san = board.san(move)
                 board.push(move)
+                log.info(f"[CHESS] Ход соперника распознан: {san}.")
                 return san
+            if placement != last_bad_position:
+                log.info(
+                    "[CHESS] Позиция изменилась, но не соответствует "
+                    "одному легальному ходу соперника; жду стабильный кадр."
+                )
+                last_bad_position = placement
             # Расстановка не совпала ни с одним легальным ходом —
             # возможно, анимация или сбой распознавания. Пробуем ещё раз
             # через короткую паузу, затем синхронизируем доску.
-            time.sleep(0.3)
+            if self._stop.wait(0.3):
+                return None
             try:
                 placement2, _r, _s, _i = self._recognize_now()
             except Exception:
@@ -1308,6 +2262,10 @@ class ChessSession:
             except ValueError:
                 continue
             self.board = new_board
+            log.info(
+                "[CHESS] Позиция не совпала с одним ходом; "
+                "синхронизировал доску с экраном."
+            )
             return "(позиция синхронизирована)"
 
     # ------------------------------------------------------------
@@ -1403,6 +2361,8 @@ class ChessSession:
                     try:
                         san, uci = self.make_our_move()
                     except Exception as error:
+                        if self._stop.is_set():
+                            break
                         self._finish(
                             f"Шахматы: не смог сделать ход — {error}",
                             speak=True,
@@ -1532,7 +2492,7 @@ def stop_session():
     session.stop()
     thread = session._thread
     if thread is not None and thread.is_alive():
-        thread.join(timeout=3.0)
+        thread.join(timeout=5.0)
     if thread is not None and thread.is_alive():
         return {
             "message": "Останавливаю шахматного агента…",
